@@ -1,10 +1,10 @@
-import { app, crashReporter, dialog, shell, type BrowserWindow, type MessageBoxOptions, type SaveDialogOptions } from 'electron';
-import { writeFile } from 'node:fs/promises';
+import { BRAND } from '../../shared/brand.ts';
+import { app, crashReporter, dialog, powerMonitor, session, shell, type BrowserWindow, type MessageBoxOptions } from 'electron';
 import { mkdirSync, watchFile, unwatchFile } from 'node:fs';
 import path from 'node:path';
 import type { OpenTvTracker } from '../../server/tracking.ts';
 import { faultSummary, rendererFaults, sidecarFaults, validatedFault } from '../../shared/desktop-fault.ts';
-import { createDesktopArchive, dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
+import { consumeSoftwareRendering, dumps, incidentId } from './diagnostics.ts';
 import { nativeStrings, type NativeLocale } from './i18n.ts';
 import { DesktopLogger } from './logger.ts';
 import { createReporter, endpoints, type Role } from './sentry.ts';
@@ -23,15 +23,19 @@ function previousMarker(value: Marker | null): Marker | undefined {
 }
 
 export function startDiagnostics(options: {
-  tracker?: Pick<OpenTvTracker, 'isActive'>;
+  tracker?: Pick<OpenTvTracker, 'isActive' | 'isDiagnosticsActive' | 'capture'>;
   logs: string; crashDumps: string; config: string; dist: string; channel: string;
   locale: () => NativeLocale; window: () => BrowserWindow | null;
   archive: (client?: unknown) => Promise<Buffer | undefined>; stopping: () => boolean;
 }) {
   const { logs, crashDumps, config, channel, locale } = options;
-  const logger = new DesktopLogger(logs);
-  const version = app.getVersion();
   const id = incidentId();
+  const logger = new DesktopLogger(logs, undefined, undefined, id);
+  if (consumeSoftwareRendering(logs)) {
+    app.disableHardwareAcceleration();
+    logger.log('main', 'info', 'software_rendering_once');
+  }
+  const version = app.getVersion();
   const dsn = typeof __OPENTV_SENTRY_DSN__ === 'string' ? __OPENTV_SENTRY_DSN__ : '';
   const ids = readRecord(path.join(options.dist, 'debug-ids.json')) ?? {};
   const target = endpoints(dsn);
@@ -39,8 +43,13 @@ export function startDiagnostics(options: {
     ? options.tracker : undefined;
   // Raw memory needs a separately approved build and consent at launch.
   // Enabling sharing later must never upload an earlier local-only dump.
-  let native = typeof __OPENTV_NATIVE_REPORTS__ !== 'undefined' && __OPENTV_NATIVE_REPORTS__
-    && gate?.isActive() && readRecord(config)?.settings?.telemetryEnabled === true ? target : undefined;
+  function nativeAllowed() {
+    if (!gate?.isDiagnosticsActive() || !gate.isActive()) return false;
+    const record = readRecord(config);
+    return record?.nativeCrashReportsEnabled === true && record.settings?.telemetryEnabled === true
+      && record.settings.diagnosticsEnabled === true;
+  }
+  let native = typeof __OPENTV_NATIVE_REPORTS__ !== 'undefined' && __OPENTV_NATIVE_REPORTS__ && nativeAllowed() ? target : undefined;
   if (native) {
     // Never point an uploading handler at the local-only or another channel's database.
     const dir = path.join(crashDumps, 'upload-' + channel);
@@ -52,29 +61,38 @@ export function startDiagnostics(options: {
   let uploading = Boolean(native);
   try {
     crashReporter.start({
-      productName: 'OpenDesign TV', uploadToServer: uploading, compress: uploading, rateLimit: true,
+      productName: BRAND.displayName, uploadToServer: uploading, compress: uploading, rateLimit: true,
       ...(native && { submitURL: native.minidump }),
       globalExtra: {
-        'sentry[release]': 'opendesign-tv-desktop@' + version, 'sentry[environment]': channel,
+        'sentry[release]': BRAND.internal.sentryReleasePrefix + '@' + version, 'sentry[environment]': channel,
         'sentry[tags][release_channel]': channel, 'sentry[tags][incident_id]': id,
         'sentry[tags][host_platform]': process.platform, 'sentry[tags][host_arch]': process.arch,
         'sentry[tags][shell_version]': version,
       },
     });
   } catch { logger.log('main', 'warn', 'crashpad_unavailable'); }
+  let gpu: ReturnType<typeof import('./gpu-snapshot.ts').gpuSnapshot> | undefined;
   const reporter = createReporter({
+    // Persist pre-ready faults immediately. Let Chromium choose the system proxy
+    // or DIRECT for the ingest URL, including per-host PAC and bypass rules.
+    ready: app.whenReady(),
+    transport: (url, init) => session.defaultSession.fetch(url, init),
+    gpu: () => gpu,
     dsn, version, channel, dir: path.join(logs, 'sentry'), ids,
-    allowed: () => gate?.isActive() === true, hasDump: time => dumps(crashDumps).some(d => d.time >= time),
+    allowed: () => gate?.isDiagnosticsActive() === true, hasDump: time => dumps(crashDumps).some(d => d.time >= time),
   });
+  let stability: ReturnType<typeof import('./stability.ts').monitorStability> | undefined;
+  let ended = false;
   function refreshConsent() {
-    if (uploading && (!gate?.isActive() || readRecord(config)?.settings?.telemetryEnabled !== true)) {
+    stability?.syncConsent();
+    if (uploading && !nativeAllowed()) {
       try { crashReporter.setUploadToServer(false); uploading = false; }
       catch { logger.log('main', 'error', 'crashpad_opt_out_failed'); }
     }
     reporter.sync();
   }
   refreshConsent();
-  if (gate) watchFile(config, { persistent: false, interval: 500 }, refreshConsent);
+  if (options.tracker) watchFile(config, { persistent: false, interval: 500 }, refreshConsent);
   let marker = previousMarker(readRecord(path.join(logs, 'crash-marker.json')));
   const last = readRecord(path.join(logs, 'session-state.json'));
   if (!last?.active && marker?.incidentId !== last?.incidentId) marker = undefined;
@@ -84,7 +102,6 @@ export function startDiagnostics(options: {
   }
   logger.state('session-state.json', { active: true, incidentId: id });
   logger.log('main', 'info', 'launch', { version, channel, incidentId: id, previousUnclean: last?.active === true });
-  let gpu: ReturnType<typeof gpuSnapshot> | undefined;
   let exporting = false;
   let processCrashRecorded = false;
 
@@ -103,51 +120,37 @@ export function startDiagnostics(options: {
     return win && !win.isDestroyed() && win.isVisible() ? dialog.showMessageBox(win, message) : dialog.showMessageBox(message);
   }
 
-  function showSaveDialog(save: SaveDialogOptions, win = options.window()) {
-    return win && !win.isDestroyed() && win.isVisible() ? dialog.showSaveDialog(win, save) : dialog.showSaveDialog(save);
-  }
-
   async function exportArchive(client?: unknown, parent?: BrowserWindow) {
     if (exporting) return;
     exporting = true;
-    const t = nativeStrings[locale()];
+    const language = locale();
+    const t = nativeStrings[language];
     try {
       const snapshot = marker;
-      const incident = snapshot?.incidentId ?? id;
-      let includeMemory = false;
-      if (dumps(crashDumps).length) {
-        const choice = await showMessage({
-          type: 'info', message: t.includeDumps,
-          detail: t.dumpWarning,
-          buttons: [t.redactedOnly, t.withDumps, t.cancel],
-          defaultId: 0, cancelId: 2,
-        }, parent);
-        if (parent?.isDestroyed() || choice.response === 2) return;
-        includeMemory = choice.response === 1;
-      }
-      const result = await showSaveDialog({
-        defaultPath: 'OpenDesign-TV-' + incident + (includeMemory ? '-private' : '') + '.zip',
-        filters: [{ name: 'ZIP', extensions: ['zip'] }],
-      }, parent);
-      if (result.canceled || !result.filePath) return;
-      const sidecar = await options.archive(client).catch(() => undefined);
-      const data = await createDesktopArchive({ logs, crashDumps, includeMemory, incidentId: incident, version, channel, gpu, marker: snapshot, sidecar });
-      await writeFile(result.filePath, data, { mode: 0o600 });
+      const shipIt = process.platform === 'darwin' ? path.join(app.getPath('home'), 'Library', 'Caches',
+        channel === 'stable' ? 'io.opentv.desktop.ShipIt' : 'io.opentv.desktop.candidate.ShipIt', 'ShipIt_stderr.log') : undefined;
+      const { saveDiagnostics } = await import('./diagnostic-export.ts');
+      await saveDiagnostics({
+        shipIt, logs, crashDumps, incidentId: snapshot?.incidentId ?? id, version, channel, gpu, marker: snapshot,
+      }, {
+        locale: language, cancel: t.cancel, parent, window: options.window, dialog, confirm: showMessage,
+        archive: () => options.archive(client),
+      });
     } catch {
-      if (!parent?.isDestroyed()) dialog.showErrorBox('OpenDesign TV', t.saveDiagnosticsFailed);
+      if (!parent?.isDestroyed()) dialog.showErrorBox(BRAND.displayName, t.saveDiagnosticsFailed);
     } finally { exporting = false; }
   }
 
   async function openLogs() {
     if (await shell.openPath(logs).catch(() => 'failed')) {
-      dialog.showErrorBox('OpenDesign TV', nativeStrings[locale()].openLogsFailed);
+      dialog.showErrorBox(BRAND.displayName, nativeStrings[locale()].openLogsFailed);
     }
   }
 
   async function showStartupFailure() {
     const t = nativeStrings[locale()];
     const result = await showMessage({
-      type: 'info', title: 'OpenDesign TV',
+      type: 'info', title: BRAND.displayName,
       message: t.startFailed,
       detail: t.incidentId + ' ' + id,
       buttons: [t.quit, t.exportDiagnostics + '…', t.openLogs],
@@ -180,16 +183,32 @@ export function startDiagnostics(options: {
     }
     capture('renderer', details.reason, null, true, details.exitCode);
   });
+  let graphicsCrash: (() => Promise<void>) | undefined;
+  async function handleGraphicsCrash() {
+    const { createGraphicsPrompt } = await import('./graphics-recovery.ts');
+    graphicsCrash ??= createGraphicsPrompt(logs, () => app.whenReady(), () => ended || options.stopping(), locale, showMessage);
+    await graphicsCrash();
+  }
   app.on('child-process-gone', (_event, details) => {
     if (options.stopping() || details.reason === 'clean-exit' || details.reason === 'killed') return;
+    if (details.type === 'GPU') {
+      void handleGraphicsCrash().catch(() => logger.log('main', 'warn', 'graphics_recovery_unavailable'));
+    }
     capture(details.type === 'GPU' ? 'gpu' : 'child', details.reason, null, true, details.exitCode);
   });
+  // OS logout may terminate the process without delivering will-quit.
+  function endSession() {
+    if (ended) return;
+    ended = true;
+    if (options.tracker) unwatchFile(config, refreshConsent);
+    stability?.stop();
+    reporter.end();
+    logger.state('session-state.json', { active: false, incidentId: id });
+  }
   app.on('will-quit', () => {
     process.removeListener('uncaughtException', uncaught);
     process.removeListener('unhandledRejection', rejection);
-    if (gate) unwatchFile(config, refreshConsent);
-    reporter.end();
-    logger.state('session-state.json', { active: false, incidentId: id });
+    endSession();
     logger.log('main', 'info', 'quit');
   });
 
@@ -197,6 +216,7 @@ export function startDiagnostics(options: {
   // A fault IPC, exit notification and failed restart attempts can all
   // describe one outage. Preserve the first cause until a healthy boot.
   let sidecarFault = false;
+  let wasReady = false;
   function sidecarFailure(reason: string, fault: unknown = null, code?: number | null) {
     if (options.stopping()) return;
     if (sidecarFault) {
@@ -204,20 +224,28 @@ export function startDiagnostics(options: {
       return;
     }
     sidecarFault = true;
+    if (wasReady) stability?.health('down');
     capture('sidecar', reason, fault, true, code);
   }
   return {
-    logger, incidentId: id, exportArchive, openLogs,
+    logger, incidentId: id, exportArchive, openLogs, endSession,
     sidecar: {
       logger,
-      ready() { sidecarFault = false; },
+      ready() {
+        if (wasReady && sidecarFault) stability?.health('recovered');
+        wasReady = true;
+        sidecarFault = false;
+      },
       message(message: unknown) {
-        const entry = message as { type: string; reason: string; fault: unknown; scope: string; category: string; status?: number };
+        const entry = message as { type: string; reason: string; fault: unknown; scope: string; category: string; status?: number; stallMs?: number; stallSince?: number };
         if (message === 'opentv:consent-changed') refreshConsent();
         if (entry?.type === 'fault' && sidecarFaults.some(reason => reason === entry.reason)) {
           sidecarFailure(entry.reason, entry.fault);
         }
         if (entry?.type === 'diagnostic' && /^[a-z_]{1,24}$/.test(entry.scope) && /^[a-z_]{1,32}$/.test(entry.category)) {
+          if (stability && entry.scope === 'server_error' && entry.category === 'timeout' && typeof entry.stallMs === 'number') {
+            return stability.stall('sidecar', entry.stallMs, entry.stallSince);
+          }
           logger.log('sidecar', 'warn', entry.scope, {
             category: entry.category, status: Number.isInteger(entry.status) ? entry.status : undefined,
           });
@@ -228,7 +256,10 @@ export function startDiagnostics(options: {
       },
     },
     serviceUnhealthy() { sidecarFailure('health_check_failed'); },
-    rendererHung() { logger.log('renderer', 'warn', 'unresponsive'); },
+    rendererHung(since: number) {
+      if (stability) stability.stall('renderer', 10_000, since);
+      else logger.log('renderer', 'warn', 'unresponsive');
+    },
     rendererLoadFailed() {
       // A failed recovery navigation is a symptom, not another process crash.
       if (marker?.incidentId === id) logger.log('renderer', 'warn', 'load-failed');
@@ -243,10 +274,11 @@ export function startDiagnostics(options: {
       capture('renderer', reason, fault, false);
     },
     ready() {
-      void app.getGPUInfo('basic').catch(() => undefined).then(info => {
-        gpu = gpuSnapshot(app.getGPUFeatureStatus(), info);
-        logger.state('gpu-info.json', gpu);
-      }).catch(() => logger.log('main', 'warn', 'gpu_info_unavailable'));
+      void import('./diagnostic-monitor.ts').then(({ startMonitor }) => {
+        if (ended || options.stopping()) return;
+        stability = startMonitor(app, powerMonitor, logger, channel === 'stable' ? options.tracker : undefined,
+          gate, reporter, id, snapshot => { gpu = snapshot; });
+      }).catch(() => logger.log('main', 'warn', 'stability_monitor_unavailable'));
     },
     async startupFailed(error: unknown) {
       // A failed health check or navigation can be a consequence of an
@@ -254,7 +286,7 @@ export function startDiagnostics(options: {
       if (!processCrashRecorded) {
         capture('main', 'startup_failed', faultSummary(error));
       }
-      await Promise.race([reporter.flush(), new Promise(resolve => setTimeout(resolve, 3500).unref())]);
+      // The outbox is durable. A stalled proxy must not delay the failure dialog or quit.
       await showStartupFailure();
     },
   };

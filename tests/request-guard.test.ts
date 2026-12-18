@@ -73,6 +73,29 @@ test('writes check media type before parsing JSON or reading an upload', async t
   }
 });
 
+test('voice transcription accepts same-origin audio and multipart without widening other routes', async t => {
+  const { url } = await fixture(t);
+  const endpoint = url + '/api/voice-companion/transcribe';
+  // Short samples hit the real handler's empty result without contacting an ASR service.
+  const sample = new Uint8Array(44);
+  const send = (type: string, origin = url, route = endpoint) => fetch(route, {
+    method: 'POST', headers: { origin, 'content-type': type }, body: sample,
+  });
+  for (const type of ['audio/wav', 'audio/x-wav; rate=16000']) {
+    const response = await send(type);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { text: '', ms: 0 });
+  }
+  const form = new FormData();
+  form.set('file', new Blob([sample], { type: 'audio/wav' }), 'sample.wav');
+  assert.equal((await fetch(endpoint, { method: 'POST', headers: { origin: url }, body: form })).status, 200);
+  assert.equal((await send('audio/wav', foreign)).status, 403);
+  assert.equal((await send('audio/wav', url, url + '/api/voice-companion/turn')).status, 415);
+  for (const type of ['text/plain', 'application/octet-stream', 'audio/', 'audio/wav/extra']) {
+    assert.equal((await send(type)).status, 415, type);
+  }
+});
+
 test('MCP only shares sessions and CORS with the application origin', async t => {
   const { url } = await fixture(t);
   for (const method of ['OPTIONS', 'POST', 'DELETE']) {

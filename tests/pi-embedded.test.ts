@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -235,7 +236,7 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
     assert.equal(requests[0].model, 'director');
     assert.equal(requests[0].stream, true);
     assert.ok(requests[0].tools.every((tool) => tool.function.name.startsWith('opentv_')));
-    assert.match(JSON.stringify(requests[0].messages), /OpenDesign TV Director Skill/);
+    assert.ok(JSON.stringify(requests[0].messages).includes(`${BRAND.displayName} Director Skill`));
     assert.doesNotMatch(JSON.stringify(requests[0].messages), /UNTRUSTED_PROJECT_INSTRUCTION/);
     assert.ok(events.some((e) => e.type === 'agent:thinking'));
     assert.ok(events.some((e) => e.type === 'agent:delta'));

@@ -1,13 +1,3 @@
-.tv-balance, .tv-balance strong, .tv-pay {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--od-space-8);
-  white-space: nowrap;
-  font-size: var(--od-text-md);
-}
-.tv-balance { margin-left: var(--od-space-8); }
-.tv-balance strong { gap: var(--od-space-4); cursor: help; }
-.tv-balance svg, .tv-info { color: var(--otv-accent); }
 .tv-pricing :is(select,input) {
   color: var(--otv-text-1);
   background: var(--otv-surface-1);
@@ -15,34 +5,4 @@
   border-radius: var(--od-radius-md);
   padding: var(--od-space-6) var(--od-space-10);
 }
-.tv-pay {
-  justify-content: center;
-  color: var(--od-on-action);
-  background: var(--otv-accent);
-  border: 0;
-  border-radius: var(--od-radius-md);
-  font-weight: 650;
-  padding: 0 var(--od-space-16);
-  height: 32px;
-  cursor: pointer;
-}
-.tv-pay:disabled { opacity: .5; cursor: not-allowed; }
-.tv-pay:hover:not(:disabled) { background: var(--otv-accent-hover); color: var(--od-on-action); }
-.tv-balance strong { position: relative; }
-.tv-balance small {
-  display: none;
-  position: absolute;
-  top: calc(100% + var(--od-space-8));
-  right: 0;
-  width: 265px;
-  white-space: normal;
-  border-radius: var(--od-radius-md);
-  padding: var(--od-space-10) var(--od-space-12);
-  background: var(--od-raised);
-  color: var(--od-text);
-  font-size: var(--od-text-md);
-  font-weight: 400;
-  z-index: 20;
-}
-.tv-balance strong:is(:hover,:focus) small { display: block; }
 .tv-language { font: inherit; font-size: var(--od-text-sm); color: var(--otv-text-1); background: var(--otv-shell-bg); border: 0; padding: var(--od-space-4); cursor: pointer; }

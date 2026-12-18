@@ -1,3 +1,7 @@
+import { BRAND } from '../shared/brand.ts';
+import { liveRuntimeSession } from '../server/mcp/session.ts';
+import { loopbackFetch } from '../server/loopback-fetch.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AspectRatio, ModelDescriptor, ProjectMetadata, CanvasDocument } from '../shared/types.ts';
@@ -37,12 +41,13 @@ export interface HealthProbeResult {
   runtime: OpenTvRuntimeState | null;
 }
 
-async function probeOriginHealth(origin: string, timeoutMs = 1_500): Promise<boolean> {
+export async function probeOriginHealth(origin: string, timeoutMs = 1_500): Promise<boolean> {
   try {
-    const res = await fetch(`${origin.replace(/\/+$/, '')}/api/health`, {
+    const send = /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) ? loopbackFetch : fetch;
+    const res = await send(`${origin.replace(/\/+$/, '')}/api/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok;
+    return res.ok && res.headers.get('X-OpenTV-Auth') !== 'required';
   } catch {
     return false;
   }
@@ -55,21 +60,12 @@ export async function detectLiveRuntime(
   const explicitUrl = options.serverUrl?.trim() || env.OPENTV_SERVER_URL?.trim();
   const runtime = await readRuntimeState(resolveRuntimeStatePath(env)).catch(() => null);
 
-  if (explicitUrl) {
-    const origin = explicitUrl.replace(/\/+$/, '');
-    const alive = await probeOriginHealth(origin);
-    return alive ? { alive: true, origin, runtime } : null;
-  }
-
-  if (runtime?.origin) {
-    const origin = runtime.origin.replace(/\/+$/, '');
-    const alive = await probeOriginHealth(origin);
-    if (alive) {
-      return { alive: true, origin, runtime };
-    }
-  }
-
-  return null;
+  const origin = (explicitUrl || runtime?.origin)?.replace(/\/+$/, '');
+  if (!origin) return null;
+  const matching = runtime?.origin === origin ? runtime : null;
+  const alive = matching?.apiToken || matching?.mcpToken
+    ? await liveRuntimeSession(matching) : await probeOriginHealth(origin);
+  return alive ? { alive: true, origin, runtime: matching } : null;
 }
 
 export class CliClient {
@@ -140,13 +136,27 @@ export class CliClient {
     }>;
   }
 
+  private async request(url: string, init: RequestInit = {}) {
+    const headers = new Headers(init.headers);
+    const runtime = this.runtime;
+    if (runtime && runtime.origin === this.origin && runtime.origin === 'http://127.0.0.1:' + runtime.port) {
+      if ((runtime.apiToken || runtime.mcpToken) && !await liveRuntimeSession(runtime)) {
+        throw new CliError('STUDIO_INSTANCE_CHANGED', 'Studio instance changed. Reconnect before retrying.');
+      }
+      if (url === runtime.origin + '/mcp' && runtime.mcpToken) headers.set('Authorization', 'Bearer ' + runtime.mcpToken);
+      if (url.startsWith(runtime.origin + standaloneApiPrefix + '/') && runtime.apiToken) headers.set('X-OpenTV-Token', runtime.apiToken);
+      return loopbackFetch(url, { ...init, headers });
+    }
+    return fetch(url, { ...init, headers, redirect: 'error' });
+  }
+
   private async ensureHttpSession(): Promise<string | null> {
     if (this.mcpSessionId || !this.origin) return this.mcpSessionId;
     const clientVersion =
       this.options.env?.OPENTV_APP_VERSION?.trim() ||
       process.env.OPENTV_APP_VERSION?.trim() ||
       OPENTV_INSTALLER_APP_VERSION;
-    const res = await fetch(`${this.origin}/mcp`, {
+    const res = await this.request(`${this.origin}/mcp`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -177,7 +187,7 @@ export class CliClient {
   ): Promise<T> {
     if (this.mode === 'http' && this.origin) {
       const sessionId = await this.ensureHttpSession();
-      const res = await fetch(`${this.origin}/mcp`, {
+      const res = await this.request(`${this.origin}/mcp`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -253,7 +263,7 @@ export class CliClient {
 
   async getAccountDetails(refresh = false): Promise<Record<string, unknown>> {
     if (this.mode === 'http' && this.origin) {
-      const res = await fetch(`${this.origin}/api/account/status?refresh=${refresh ? 'true' : 'false'}`);
+      const res = await this.request(`${this.origin}/api/account/status?refresh=${refresh ? 'true' : 'false'}`);
       if (res.ok) {
         const data = (await res.json()) as { account?: Record<string, unknown> };
         if (data.account) return data.account;
@@ -265,7 +275,7 @@ export class CliClient {
 
   async getAccountBalanceUsd(): Promise<number | null> {
     if (this.mode === 'http' && this.origin) {
-      const res = await fetch(`${this.origin}/api/account/balance`);
+      const res = await this.request(`${this.origin}/api/account/balance`);
       if (res.ok) {
         const data = (await res.json()) as { availableUsd?: number | null };
         return typeof data.availableUsd === 'number' ? data.availableUsd : null;
@@ -277,7 +287,7 @@ export class CliClient {
 
   async logoutAccount(): Promise<Record<string, unknown>> {
     if (this.mode === 'http' && this.origin) {
-      const res = await fetch(`${this.origin}/api/account/logout`, { method: 'POST' });
+      const res = await this.request(`${this.origin}/api/account/logout`, { method: 'POST' });
       if (!res.ok) {
         throw new CliError('LOGOUT_FAILED', `Failed to sign out (HTTP ${res.status}).`);
       }
@@ -290,7 +300,7 @@ export class CliClient {
 
   async switchWorkspace(workspaceId: string): Promise<Record<string, unknown>> {
     if (this.mode === 'http' && this.origin) {
-      const res = await fetch(`${this.origin}/api/account/workspace`, {
+      const res = await this.request(`${this.origin}/api/account/workspace`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspaceId }),
@@ -312,7 +322,7 @@ export class CliClient {
     revision: string,
   ): Promise<RunReview> {
     if (this.mode === 'http' && this.origin) {
-      const res = await fetch(
+      const res = await this.request(
         `${this.origin}/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run-review`,
         {
           method: 'POST',
@@ -345,7 +355,7 @@ export class CliClient {
     if (this.mode === 'http' && this.origin) {
       const query = new URLSearchParams({ wait: '1' });
       if (name) query.set('name', name);
-      const res = await fetch(`${this.origin}/api/projects/import?${query.toString()}`, {
+      const res = await this.request(`${this.origin}/api/projects/import?${query.toString()}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/zip' },
         body: new Uint8Array(bytes),
@@ -372,7 +382,7 @@ export class CliClient {
 
   async resolveProjectRootDir(projectId: string): Promise<string | undefined> {
     if (this.mode === 'http' && this.origin) {
-      const res = await fetch(`${this.origin}/api/projects/${encodeURIComponent(projectId)}`).catch(() => null);
+      const res = await this.request(`${this.origin}/api/projects/${encodeURIComponent(projectId)}`).catch(() => null);
       if (res?.ok) {
         const data = (await res.json().catch(() => null)) as { project?: { rootDir?: string } } | null;
         if (typeof data?.project?.rootDir === 'string' && data.project.rootDir) {
@@ -416,7 +426,7 @@ export class CliClient {
       name: 'Quick Studio',
       kind: 'video',
       aspectRatio: aspectRatio || '9:16',
-      description: 'Auto-created workspace for OpenDesign TV CLI quick generations.',
+      description: `Auto-created workspace for ${BRAND.displayName} CLI quick generations.`,
       tags: ['cli-quick'],
     });
     const projectId = created.project?.id;
@@ -429,7 +439,7 @@ export class CliClient {
 
   async close(): Promise<void> {
     if (this.mcpSessionId && this.origin) {
-      await fetch(`${this.origin}/mcp`, {
+      await this.request(`${this.origin}/mcp`, {
         method: 'DELETE',
         headers: { 'Mcp-Session-Id': this.mcpSessionId },
         signal: AbortSignal.timeout(1_000),

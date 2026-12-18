@@ -1,13 +1,13 @@
 ---
 name: Bug report
-about: Describe a reproducible problem in OpenDesign TV
+about: Describe a reproducible problem in OpenTV
 ---
 
 <!-- For security issues, follow SECURITY.md. Remove secrets, private content and local paths. -->
 
 ## Environment
 
-OpenDesign TV version or commit, OS and architecture, install method, browser or agent if relevant.
+OpenTV version or commit, OS and architecture, install method, browser or agent if relevant.
 
 ## Steps to reproduce
 

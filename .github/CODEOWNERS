@@ -1,3 +1,25 @@
-# Protect GitHub Actions workflows, composite actions, and repository config.
-# Enforced by the "Protect .github via CODEOWNERS" repository ruleset on main.
-/.github/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+# CI, desktop trust boundaries, packaging and release infrastructure.
+/.github/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/desktop/build/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/desktop/config/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/desktop/electron-builder.yml @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/desktop/src/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/desktop/scripts/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/scripts/ci/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/scripts/release/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/scripts/sign-desktop-config.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/brand.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/brand.json @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/scripts/windows-signing/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/external-urls.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/api-environment.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/runtime-config.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/test-endpoints.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/server/agent-models/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/server/desktop-extra-ca.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/server/mcp/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/server/signed-config/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/.npmrc @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/desktop/.npmrc @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/integrations/dsh/.npmrc @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/packages/opentv/.npmrc @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao

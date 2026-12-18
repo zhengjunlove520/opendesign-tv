@@ -1,15 +1,15 @@
 ---
 name: opentv-cli
-description: Drive OpenDesign TV from any coding agent (Codex, Claude Code, DeepSeek Harness, WorkBuddy, Cursor) using the `opentv` CLI — including guiding users to install or update the latest OpenDesign TV Desktop client, one-liner image/video/audio generation that auto-lands on an editable canvas, full multi-shot DAG orchestration, FFmpeg stitching, and launching/focusing OpenDesign TV Studio (`opentv open`).
+description: Drive OpenTV from any coding agent (Codex, Claude Code, DeepSeek Harness, WorkBuddy, Cursor) using the `opentv` CLI — including guiding users to install or update the latest OpenTV Desktop client, one-liner image/video/audio generation that auto-lands on an editable canvas, full multi-shot DAG orchestration, FFmpeg stitching, and launching/focusing OpenTV Studio (`opentv open`).
 ---
 
-# OpenDesign TV CLI Skill (`opentv`)
+# OpenTV CLI Skill (`opentv`)
 
-Use the `opentv` command-line interface to create images, videos, audio, short dramas, and multi-shot infinite-canvas workflows in OpenDesign TV without manual UI clicks or MCP config setup.
+Use the `opentv` command-line interface to create images, videos, audio, short dramas, and multi-shot infinite-canvas workflows in OpenTV without manual UI clicks or MCP config setup.
 
-## 0. Install & Update OpenDesign TV Desktop Client (Run First!)
+## 0. Install & Update OpenTV Desktop Client (Run First!)
 
-`opentv` is bundled directly inside the **OpenDesign TV Desktop** app (with pre-signed Node runtime, FFmpeg/FFprobe, and `vela` login — zero extra runtime setup required).
+`opentv` is bundled directly inside the **OpenTV Desktop** app (with pre-signed Node runtime, FFmpeg/FFprobe, and `vela` login — zero extra runtime setup required).
 
 ### Step A: Check whether `opentv` is installed
 
@@ -17,16 +17,16 @@ Use the `opentv` command-line interface to create images, videos, audio, short d
 command -v opentv || ls -l ~/.opentv/bin/opentv
 ```
 
-- **If `opentv` is NOT installed yet**, stop and guide the user to install the latest OpenDesign TV Desktop client for their OS:
-  - **macOS (Apple Silicon / M1–M4)**: https://releases.open-design.ai/opentv/desktop/stable/latest/OpenDesign-TV-mac-arm64.dmg
-  - **macOS (Intel)**: https://releases.open-design.ai/opentv/desktop/stable/latest/OpenDesign-TV-mac-x64.dmg
-  - **Windows (x64)**: https://releases.open-design.ai/opentv/desktop/stable/latest/OpenDesign-TV-win-x64-setup.exe
-  - **Linux / All versions & release notes**: https://github.com/nexu-io/opendesign-tv/releases/latest
+- **If `opentv` is NOT installed yet**, stop and guide the user to install the latest OpenTV Desktop client for their OS:
+  - **macOS (Apple Silicon / M1–M4)**: https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg
+  - **macOS (Intel)**: https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg
+  - **Windows (x64)**: https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe
+  - **Linux / All versions & release notes**: https://github.com/nexu-io/opentv/releases/latest
 - After downloading and installing:
-  1. Open **OpenDesign TV** once (on macOS, drag it into `/Applications` first so it does not run from App Translocation).
+  1. Open **OpenTV** once (on macOS, drag it into `/Applications` first so it does not run from App Translocation).
   2. Launching the app automatically writes `~/.opentv/bin/opentv` (Windows: `%USERPROFILE%\.opentv\bin\opentv.cmd`).
   3. Optional: add `~/.opentv/bin` to `PATH` or run `~/.opentv/bin/opentv install-shim` so plain `opentv` works everywhere.
-- *(Source checkout fallback for contributors)*: `git clone https://github.com/nexu-io/opendesign-tv.git && cd opendesign-tv && npm ci && npm run cli -- install-shim`.
+- *(Source checkout fallback for contributors)*: `git clone https://github.com/nexu-io/opentv.git && cd opentv && npm ci && npm run cli -- install-shim`.
 
 ### Step B: Check for Client Updates Before Starting Work
 
@@ -34,7 +34,7 @@ Always run `opentv status` (or `opentv update check --refresh`) at the start of 
 - `opentv status` automatically checks the official release feed (24-hour local cache, non-blocking when offline) and returns `data.client`:
   - `currentVersion`, `latestVersion`, `updateAvailable`, `desktopInstalled`, `downloadUrl`, `updateHint`.
 - **If `data.client.updateAvailable === true`**:
-  - Tell the user concisely that a newer OpenDesign TV Desktop version is available (`currentVersion -> latestVersion`), share `downloadUrl` (or remind them to click **OpenDesign TV → Check for Updates** in the desktop app), and ask whether they want to update first or continue on the current version.
+  - Tell the user concisely that a newer OpenTV Desktop version is available (`currentVersion -> latestVersion`), share `downloadUrl` (or remind them to click **OpenTV → Check for Updates** in the desktop app), and ask whether they want to update first or continue on the current version.
   - Never silently overwrite the app or block the user if the update feed is unreachable (`offlineOrSkipped: true`).
 
 ## 1. Command Resolution & Output Contract
@@ -42,7 +42,7 @@ Always run `opentv status` (or `opentv update check --refresh`) at the start of 
 - Invoke `opentv` directly if installed in `PATH`, or fall back to `~/.opentv/bin/opentv`.
 - Every command outputs a JSON envelope to `stdout`: `{ "ok": true, "data": ... }` or `{ "ok": false, "error": { "code", "message", "hint" } }`. Pass `--human` for short terminal text.
 - Exit codes: `0` success, `1` execution error, `2` usage/argument error, `3` sign-in or provider credentials required, `4` canvas revision conflict (re-read canvas and retry).
-- If the OpenDesign TV desktop app or local server is running, `opentv` routes through its live HTTP `/mcp` so canvas edits stream live into the UI. When closed, `opentv` runs locally and `opentv open` launches Studio on the target canvas.
+- If the OpenTV desktop app or local server is running, `opentv` routes through its live HTTP `/mcp` so canvas edits stream live into the UI. When closed, `opentv` runs locally and `opentv open` launches Studio on the target canvas.
 
 ## 2. Check Readiness & Sign In
 
@@ -123,13 +123,13 @@ opentv node update <nodeId> --prompt "Refined prompt"
 opentv media inspect <nodeId>
 opentv stitch --clip assets/videos/shot1.mp4 --clip assets/videos/shot2.mp4 --subtitles ./subs.srt --output final.mp4
 
-# 7. Open or focus the live canvas in OpenDesign TV Studio
+# 7. Open or focus the live canvas in OpenTV Studio
 opentv open
 ```
 
 ## 5. Universal Escape Hatch (All 41+ MCP Tools)
 
-Every OpenDesign TV MCP tool (including 1-to-N drama adaptation `opentv_adapt_*`, 3D Sculta/Stage `opentv_build_3d_sculta` / `opentv_stage_update`, and local MiniMax H3 `opentv_local_h3_status`) is directly callable through `opentv tool`:
+Every OpenTV MCP tool (including 1-to-N drama adaptation `opentv_adapt_*`, 3D Sculta/Stage `opentv_build_3d_sculta` / `opentv_stage_update`, and local MiniMax H3 `opentv_local_h3_status`) is directly callable through `opentv tool`:
 
 ```bash
 opentv tool list
@@ -144,4 +144,4 @@ opentv <any-command> --schema    # Inspect underlying JSON Schema before passing
 - If `data.client.updateAvailable` is `true`, surface the available update and download link cleanly before long jobs.
 - If signed out (`exitCode: 3`), run `opentv login --wait` or tell the user to configure BYOK in Studio (`opentv open --view settings`). Never ask for API keys in chat.
 - For multi-node workflows, build the canvas first, run `opentv run --all --dry-run` to show the cost estimate, and confirm before burning credits on long batches.
-- Always end a canvas creation task with `opentv open` (or return `studioUrl`) so the user can visually inspect, tweak, and re-run nodes in OpenDesign TV Studio.
+- Always end a canvas creation task with `opentv open` (or return `studioUrl`) so the user can visually inspect, tweak, and re-run nodes in OpenTV Studio.

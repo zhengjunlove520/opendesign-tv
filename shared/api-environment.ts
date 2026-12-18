@@ -1,3 +1,4 @@
+import { testEndpoints } from './test-endpoints.ts';
 import tracking from './tracking-config.json' with { type: 'json' };
 import { OPENTV_PRISM_PUBLIC_ORIGIN, OPENTV_R2_PUBLIC_ORIGIN } from './prism-templates.ts';
 
@@ -14,11 +15,11 @@ export const API_ENDPOINTS = {
     tracert: tracking.endpoint,
   },
   test: {
-    api: 'https://vela-api.powerformer.net',
-    link: 'https://vela-link.powerformer.net',
-    web: 'https://open-design.powerformer.net',
-    go: 'https://corouter.powerformer.net',
-    prism: 'https://r.powerformer.net',
+    api: testEndpoints.api,
+    link: testEndpoints.link,
+    web: testEndpoints.web,
+    go: testEndpoints.go,
+    prism: testEndpoints.prism,
     releases: null,
     tracert: null,
   },

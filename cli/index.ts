@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import type { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { OPENTV_INSTALLER_APP_VERSION } from '../server/mcp/hosts.ts';
 import {
@@ -95,6 +96,7 @@ export async function runCli(
         env,
         client,
         stdinReader: options.stdinReader,
+        writeStderr: chunk => writeAll(process.stderr, chunk),
       });
       const envelope = { ok: true, data };
       const out = quiet
@@ -154,16 +156,47 @@ export function isDirectCliEntry(
   return canonicalEntryPath(entryArg) === canonicalEntryPath(moduleFilename);
 }
 
-if (isDirectCliEntry()) {
-  runCli(process.argv.slice(2))
-    .then((result) => {
-      if (result.stdout) process.stdout.write(result.stdout);
-      if (result.stderr) process.stderr.write(result.stderr);
-      process.exit(result.exitCode);
-    })
-    .catch((error) => {
-      const msg = error instanceof Error ? error.stack || error.message : String(error);
-      process.stderr.write(`[opentv] fatal error: ${msg}\n`);
-      process.exit(CLI_EXIT.ERROR);
+export async function writeAll(stream: Writable, chunk: string): Promise<void> {
+  if (!chunk) return;
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  let written = false;
+  let drained = false;
+  const onDrain = () => {
+    drained = true;
+    if (written) resolve();
+  };
+  const onClose = () => reject(new Error('Output stream closed before the write completed'));
+  stream.once('error', reject);
+  stream.once('close', onClose);
+  try {
+    // Node may emit drain before the write callback. Wait for both on backpressure.
+    const ready = stream.write(chunk, error => {
+      if (error) return reject(error);
+      written = true;
+      if (drained) resolve();
     });
+    if (ready) onDrain();
+    else stream.once('drain', onDrain);
+    await promise;
+  } catch (error) {
+    // A reader such as `head` can deliberately close its end early.
+    if ((error as NodeJS.ErrnoException).code !== 'EPIPE') throw error;
+  } finally {
+    stream.off('error', reject);
+    stream.off('close', onClose);
+    stream.off('drain', onDrain);
+  }
+}
+
+if (isDirectCliEntry()) {
+  try {
+    const result = await runCli(process.argv.slice(2));
+    await writeAll(process.stdout, result.stdout);
+    await writeAll(process.stderr, result.stderr);
+    process.exitCode = result.exitCode;
+  } catch (error) {
+    process.exitCode = CLI_EXIT.ERROR;
+    const msg = error instanceof Error ? error.stack || error.message : String(error);
+    await writeAll(process.stderr, `[opentv] fatal error: ${msg}\n`);
+  }
 }

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
-import { channelOf, platforms, releaseTag, type Manifest } from './manifest.ts';
+import { artifactPrefixes, channelOf, needsCompatCopies, platforms, releaseArtifactPrefix, releaseTag, type Manifest } from './manifest.ts';
+import { BRAND } from '../../shared/brand.ts';
 import { compareVersions } from '../../shared/desktop-version.ts';
 export { compareVersions };
 
@@ -42,7 +43,51 @@ export function stagingPercentage(input = '') {
   return Number(input);
 }
 
-export function channelFeed(source: string, manifest: Manifest, percentage?: number) {
+const feedPrefix = BRAND.internal.updateFeedCompatArtifactPrefix;
+const updaterPayload = /-(?:win-x64-setup\.exe|mac-(?:arm64|x64)\.zip)$/;
+
+export function downloadPrefixes(manifest: Manifest) {
+  const prefix = releaseArtifactPrefix(manifest.files);
+  // A newer release may be synced by an older checkout. On rollback, retain
+  // the current download aliases even when the archive already uses the old name.
+  return needsCompatCopies(prefix, manifest.version) ? [prefix, BRAND.artifactPrefix] : [BRAND.artifactPrefix];
+}
+
+export function compatFeedAssetName(fileName: string, version: string, brandPrefix?: string, compatPrefix = feedPrefix) {
+  const prefix = brandPrefix ?? artifactPrefixes().find(p => fileName.startsWith(`${p}-${version}-`));
+  if (!prefix || !needsCompatCopies(prefix, version, compatPrefix) || !fileName.startsWith(`${prefix}-${version}-`)) return fileName;
+  return compatPrefix + fileName.slice(prefix.length);
+}
+
+export function compatPayloadPairs(manifest: Manifest, brandPrefix = releaseArtifactPrefix(manifest.files), compatPrefix = feedPrefix) {
+  const { version, files } = manifest;
+  return files.flatMap(file => {
+    const name = compatFeedAssetName(file.name, version, brandPrefix, compatPrefix);
+    if (name === file.name || !updaterPayload.test(file.name.replace(/\.blockmap$/, ''))) return [];
+    if (!name.endsWith('.blockmap') && !files.some(f => f.name === file.name + '.blockmap')) {
+      throw new Error('Missing updater blockmap for ' + file.name);
+    }
+    const url = new URL(name, file.url);
+    return [{
+      sourceKey: new URL(file.url).pathname.slice(1), compatKey: url.pathname.slice(1),
+      compatUrl: url.href, size: file.size, sha256: file.sha256,
+    }];
+  });
+}
+
+export function latestAliasPrefixes(brandPrefix: string | string[] = BRAND.artifactPrefix, compatPrefix = feedPrefix) {
+  return [...new Set([compatPrefix].concat(brandPrefix).filter(Boolean))];
+}
+
+export function latestAliasNames(channel: string, platformId: string, suffix: string,
+  brandPrefix: string | string[] = BRAND.artifactPrefix, compatPrefix = feedPrefix) {
+  const names = new Set(latestAliasPrefixes(brandPrefix, compatPrefix).map(prefix => prefix + suffix));
+  // Older READMEs linked directly to these three unversioned stable downloads.
+  if (channel === 'stable' && ['mac-arm64', 'mac-x64', 'win-x64'].includes(platformId)) names.add('OpenTV' + suffix);
+  return [...names];
+}
+
+export function channelFeed(source: string, manifest: Manifest, percentage?: number, brandPrefix = releaseArtifactPrefix(manifest.files)) {
   const doc = parseDocument(source);
   const files = doc.get('files');
   if (doc.errors.length || !isSeq(files) || !files.items.length) throw new Error('Invalid updater YAML');
@@ -50,17 +95,22 @@ export function channelFeed(source: string, manifest: Manifest, percentage?: num
     throw new Error('Invalid version or policy in versioned updater feed');
   }
   const fields = [doc.get('path', true), ...files.items.map(item => isMap(item) && item.get('url', true))];
-  // Insert into the original scalars so indentation, quoting, checksums and
+  // Replace only the scalar contents so indentation, quoting, checksums and
   // release notes survive byte-for-byte, even for merged multi-arch feeds.
-  const offsets = fields.map(field => {
-    if (!isScalar(field) || !field.range || !manifest.files.some(f => f.name === field.value) ||
+  const edits = fields.map(field => {
+    if (!isScalar(field) || typeof field.value !== 'string' || !field.range || !manifest.files.some(f => f.name === field.value) ||
         !['PLAIN', 'QUOTE_SINGLE', 'QUOTE_DOUBLE'].includes(field.type ?? '')) {
       throw new Error('Updater path or url must name a verified release asset');
     }
-    return field.range[0] + (field.type === 'PLAIN' ? 0 : 1);
+    const quote = field.type === 'PLAIN' ? 0 : 1;
+    const name = compatFeedAssetName(field.value, manifest.version, brandPrefix);
+    if (name !== field.value && !updaterPayload.test(field.value)) {
+      throw new Error('No compatibility copy for updater asset: ' + field.value);
+    }
+    return { start: field.range[0] + quote, end: field.range[1] - quote, name };
   });
-  for (const at of offsets.sort((a, b) => b - a)) {
-    source = source.slice(0, at) + manifest.version + '/' + source.slice(at);
+  for (const { start, end, name } of edits.sort((a, b) => b.start - a.start)) {
+    source = source.slice(0, start) + manifest.version + '/' + name + source.slice(end);
   }
   // Omit the field for full coverage. The updater uses a strict < comparison.
   if (percentage === 100) percentage = undefined;
@@ -74,16 +124,13 @@ export function channelFeed(source: string, manifest: Manifest, percentage?: num
   return source;
 }
 
-export function channelObjects(manifest: Manifest, files: string, percentage?: Rollout) {
-  const root = `opentv/desktop/${manifest.channel}`;
+export function channelObjects(manifest: Manifest, files: string, percentage?: Rollout, brandPrefix?: string) {
+  const prefixes = brandPrefix ?? downloadPrefixes(manifest);
+  const root = `${BRAND.internal.updateFeedPrefix}/${manifest.channel}`;
   const copies = platforms.flatMap(platform => {
     const file = manifest.files.find(f => f.platform === platform.id);
     if (!file) return [];
-    const names = [`OpenDesign-TV${platform.suffix}`];
-    // Older READMEs linked directly to these three unversioned stable downloads.
-    if (manifest.channel === 'stable' && ['mac-arm64', 'mac-x64', 'win-x64'].includes(platform.id)) {
-      names.push(`OpenTV${platform.suffix}`);
-    }
+    const names = latestAliasNames(manifest.channel, platform.id, platform.suffix, prefixes);
     return names.map(name => ({
       source: new URL(file.url).pathname.slice(1),
       key: `${root}/latest/${name}`,
@@ -103,7 +150,7 @@ export function channelObjects(manifest: Manifest, files: string, percentage?: R
     return [{
       name, key: `${root}/${name}`,
       body: channelFeed(readFileSync(join(files, name), 'utf8'), manifest,
-        typeof percentage === 'object' ? (name === 'latest.yml' ? percentage.windows : percentage.mac) : percentage),
+        typeof percentage === 'object' ? (name === 'latest.yml' ? percentage.windows : percentage.mac) : percentage, brandPrefix),
       headers: { contentType: 'application/yaml', cacheControl: 'no-cache' },
     }];
   });

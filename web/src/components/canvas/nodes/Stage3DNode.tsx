@@ -14,10 +14,11 @@ import type {
   AssetRef,
   CanvasNode,
   CanvasNodeData,
-  Stage3DActor,
   Stage3DCameraPin,
   Stage3DState,
 } from '@shared/types';
+import { useI18n } from '@/store/useI18n';
+import { resolveStageActors } from '@/utils/stage3dActors';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
@@ -71,30 +72,10 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
   ];
 }
 
-function resolveStageState(raw: Stage3DState | undefined, isZh: boolean): Stage3DState {
+function resolveStageState(raw: Stage3DState | undefined, isZh: boolean, actorLabel: string): Stage3DState {
   const cameras =
     raw?.cameras && raw.cameras.length > 0 ? raw.cameras : makeDefaultCameras(isZh);
-  const actors: Stage3DActor[] =
-    raw?.actors && raw.actors.length > 0
-      ? raw.actors
-      : [
-          {
-            id: 'actor-a',
-            label: isZh ? '角色 A' : 'Actor A',
-            color: '#22d3ee',
-            position: [-0.8, 0, 0.3],
-            rotationY: 0.4,
-            height: 1.72,
-          },
-          {
-            id: 'actor-b',
-            label: isZh ? '角色 B' : 'Actor B',
-            color: '#fb7185',
-            position: [0.8, 0, -0.3],
-            rotationY: -2.6,
-            height: 1.7,
-          },
-        ];
+  const actors = resolveStageActors(raw?.actors, actorLabel);
 
   return {
     ...raw,
@@ -118,12 +99,13 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const openDirector3D = useAppStore((s) => s.openDirector3D);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const copy = useI18n().stageActors;
   const isZh = locale === 'zh-CN';
   const [syncing, setSyncing] = useState(false);
 
   const stage = useMemo(
-    () => resolveStageState(nodeData.stage3d, isZh),
-    [nodeData.stage3d, isZh],
+    () => resolveStageState(nodeData.stage3d, isZh, copy.actor),
+    [nodeData.stage3d, isZh, copy.actor],
   );
 
   const activeCanvas = useAppStore((s) => s.getActiveCanvas());

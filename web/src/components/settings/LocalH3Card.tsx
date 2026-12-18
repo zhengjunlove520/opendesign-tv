@@ -1,3 +1,5 @@
+import { BRAND } from '@shared/brand';
+import { visibleInterval } from '@/utils/visibleInterval';
 import { animateSpinner } from '@/utils/animateSpinner';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
@@ -7,6 +9,7 @@ import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiHardDrive2Line from 'open-design-ui/icons/hard-drive-2-line';
+import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiPlugLine from 'open-design-ui/icons/plug-line';
@@ -17,10 +20,17 @@ import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { folder, getHost } from '../../host';
 import { api } from '../../api/client';
-import { formatLocalH3HardwareBadge, formatLocalH3Summary } from '../../i18n/local-h3';
+import {
+  formatLocalH3HardwareBadge,
+  formatLocalH3NcnnGuidance,
+  formatLocalH3Summary,
+  getLocalH3EngineModeCopy,
+  getLocalH3SystemRequirementsCopy,
+} from '../../i18n/local-h3';
 import { useAppStore } from '../../store/useAppStore';
 import { formatUserError } from '../../utils/errorDisplay';
 import { trackUiClick } from '../../tracking/tracert';
+import { LocalH3EngineModePanel } from './LocalH3EngineModePanel';
 
 type LocalH3LaunchLogState = Awaited<ReturnType<typeof api.getLocalH3Logs>>;
 
@@ -33,6 +43,8 @@ export function LocalH3Card() {
 
   const isZh = locale === 'zh-CN';
   const summaryLocale = isZh ? 'zh-CN' : 'en-US';
+  const requirementsCopy = getLocalH3SystemRequirementsCopy(locale);
+  const engineCopy = getLocalH3EngineModeCopy(locale);
 
   const [report, setReport] = useState<LocalH3DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,6 +53,10 @@ export function LocalH3Card() {
   const [starting, setStarting] = useState(false);
   const [launchState, setLaunchState] = useState<LocalH3LaunchLogState | null>(null);
   const [showLogs, setShowLogs] = useState(false);
+  const [showRequirements, setShowRequirements] = useState(true);
+  const [selectedReqPlatform, setSelectedReqPlatform] = useState<'darwin' | 'win32' | 'linux' | null>(null);
+  const [engineModeOverride, setEngineModeOverride] = useState<'standard' | 'h3-ncnn' | null>(null);
+  const [ncnnRoughMode, setNcnnRoughMode] = useState<0 | 2>(2);
   const [useCnMirror, setUseCnMirror] = useState(isZh);
   const [modelFolder, setModelFolder] = useState<string>();
   const chooseFolder = async () => {
@@ -105,39 +121,51 @@ export function LocalH3Card() {
   useEffect(() => {
     if (!launchState?.running) return;
     pollCountRef.current = 0;
-    const timer = window.setInterval(() => {
+    return visibleInterval(() => {
       pollCountRef.current += 1;
       void loadLaunchLogs();
       if (pollCountRef.current % 3 === 0) {
         void loadStatus(true);
       }
-    }, 2000);
-    return () => window.clearInterval(timer);
+    }, 2000, null);
   }, [launchState?.running, loadLaunchLogs, loadStatus]);
 
   const localProvider = providers.find((p) => p.kind === 'local-video' && p.enabled);
   const runningService = report?.services.find((s) => s.running);
   const h3cService = report?.services.find((s) => s.engine === 'h3c');
+  const h3NcnnService = report?.services.find((s) => s.engine === 'h3-ncnn');
+  const isNcnnDefault = report?.recommendedEngine === 'h3-ncnn';
+  const activeMode: 'standard' | 'h3-ncnn' = engineModeOverride ?? (isNcnnDefault ? 'h3-ncnn' : 'standard');
+  const isNcnnSelected = activeMode === 'h3-ncnn';
   const isRunning = Boolean(report?.activeEndpoint || runningService);
   const isLaunching = Boolean(starting || launchState?.running);
-  const manualStart = report?.recommendedEngine === 'freevideo' &&
+  const manualStart = !isNcnnSelected && report?.recommendedEngine === 'freevideo' &&
     (report.hardware.platform !== 'win32' || report.hardware.arch !== 'x64');
-  const isReadyRunning = isRunning && !isLaunching;
-  const canStart = report?.canRunLocally && !manualStart && !isReadyRunning;
-  const canInstallWeights = canStart && report?.recommendedEngine === 'h3c';
+  const isReadyRunning = isRunning && !isLaunching && (!isNcnnSelected || Boolean(h3NcnnService?.running));
+  const setupEnabled = useAppStore(s => s.runtimeConfig.killSwitches?.localH3Install !== false);
+  const canStart = setupEnabled && (Boolean(report?.canRunLocally) || isNcnnSelected) && !manualStart && !isReadyRunning;
+  const activeWeightService = isNcnnSelected ? h3NcnnService : h3cService;
+  const canInstallWeights = canStart && (report?.recommendedEngine === 'h3c' || isNcnnSelected);
   const isEngineReadyMissingWeights = Boolean(
-    canInstallWeights && !isLaunching && h3cService?.installed && !h3cService.weightsReady,
+    canInstallWeights && !isLaunching && activeWeightService?.installed && !activeWeightService.weightsReady,
   );
   const isLowDiskForWeights = Boolean(
     canInstallWeights && !isLaunching &&
-    ((!modelFolder && h3cService?.lowDisk) || launchState?.failureReason === 'disk'),
+    ((!modelFolder && activeWeightService?.lowDisk) || launchState?.failureReason === 'disk'),
   );
+  const showNcnnGuidance = Boolean(
+    isNcnnSelected && !isLaunching && !h3NcnnService?.running,
+  );
+  const ncnnGuidance = formatLocalH3NcnnGuidance(summaryLocale, {
+    isLowDisk: isLowDiskForWeights,
+    installed: Boolean(h3NcnnService?.installed),
+  });
   const launchFailed = Boolean(
     !isLaunching && !isRunning && launchState?.failureReason !== 'cancelled' && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
   );
   const issue = isLowDiskForWeights ? (isZh ? '磁盘空间不足' : 'Low disk space') : undefined;
-  const activeEngine = report?.activeEngine ?? runningService?.engine;
-  const activeEndpoint = report?.activeEndpoint ?? runningService?.endpoint;
+  const activeEngine = isNcnnSelected && h3NcnnService?.running ? 'h3-ncnn' : (report?.activeEngine ?? runningService?.engine);
+  const activeEndpoint = isNcnnSelected && h3NcnnService?.endpoint ? h3NcnnService.endpoint : (report?.activeEndpoint ?? runningService?.endpoint);
 
   const handleConnect = async () => {
     if (!activeEndpoint && !activeEngine) return;
@@ -149,6 +177,7 @@ export function LocalH3Card() {
       const res = await api.connectLocalH3({
         baseUrl: activeEndpoint,
         engine: activeEngine,
+        ...(activeEngine === 'h3-ncnn' ? { roughMode: ncnnRoughMode } : {}),
       });
       setReport(res.report);
       await Promise.all([refreshProviders(), refreshModels()]);
@@ -180,10 +209,11 @@ export function LocalH3Card() {
   const handleStartScript = async () => {
     setStarting(true);
     try {
-      const engineParam =
-        report?.recommendedEngine === 'comfyui' ||
-        report?.recommendedEngine === 'freevideo' ||
-        report?.recommendedEngine === 'h3c'
+      const engineParam = isNcnnSelected
+        ? 'h3-ncnn'
+        : report?.recommendedEngine === 'comfyui' ||
+            report?.recommendedEngine === 'freevideo' ||
+            report?.recommendedEngine === 'h3c'
           ? report.recommendedEngine
           : 'auto';
       trackUiClick('settings_local_h3', 'start_local_h3', {
@@ -192,7 +222,8 @@ export function LocalH3Card() {
       const res = await api.startLocalH3({
         mirror: useCnMirror ? 'cn' : 'default',
         engine: engineParam,
-        ...(engineParam === 'h3c' && modelFolder ? { modelFolder } : {}),
+        ...((engineParam === 'h3c' || engineParam === 'h3-ncnn') && modelFolder ? { modelFolder } : {}),
+        ...(engineParam === 'h3-ncnn' ? { roughMode: ncnnRoughMode } : {}),
       });
       setShowLogs(true);
       wasLaunchingRef.current = true;
@@ -260,21 +291,25 @@ export function LocalH3Card() {
                         ? `启动异常 (code ${launchState?.exitCode})`
                         : `Launch failed (${launchState?.exitCode})`
                       : isEngineReadyMissingWeights
-                        ? isZh
-                          ? '引擎已编译 · 缺模型权重'
-                          : 'Engine Ready · Weights Missing'
-                        : report.canRunLocally
-                          ? isZh
-                            ? '硬件达标 · 未启动'
-                            : 'Ready · Stopped'
+                        ? isNcnnSelected
+                          ? engineCopy.portableMissingWeightsBadge
                           : isZh
-                            ? '推荐使用云端'
-                            : 'Cloud Recommended')}
+                            ? '引擎已编译 · 缺模型权重'
+                            : 'Engine Ready · Weights Missing'
+                        : isNcnnSelected
+                          ? engineCopy.lowVramReadyBadge
+                          : report.canRunLocally
+                            ? isZh
+                              ? '硬件达标 · 未启动'
+                              : 'Ready · Stopped'
+                            : isZh
+                              ? '推荐使用云端'
+                              : 'Cloud Recommended')}
               </span>
             )}
             {localProvider && isReadyRunning && (
               <span className="otv-badge otv-badge-success">
-                {isZh ? '已接入 OpenDesign TV' : 'Connected'}
+                {isZh ? `已接入 ${BRAND.displayName}` : 'Connected'}
               </span>
             )}
           </div>
@@ -291,8 +326,8 @@ export function LocalH3Card() {
                 ? error
                 : isReadyRunning && localProvider
                   ? isZh
-                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
-                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
+                    ? `本地 MiniMax H3 推理引擎与完整权重已就绪并接入 ${BRAND.displayName}，可直接回画布免费生成视频。`
+                    : `Local MiniMax H3 engine and full weights are ready and connected to ${BRAND.displayName} — generate locally at $0.`
                   : report
                     ? formatLocalH3Summary(report, summaryLocale)
                     : null}
@@ -322,7 +357,7 @@ export function LocalH3Card() {
             </Button>
           )}
 
-          {report && isReadyRunning && (
+          {setupEnabled && report && isReadyRunning && (
             <Button
               type="button"
               variant={localProvider ? 'secondary' : 'primary'}
@@ -386,9 +421,11 @@ export function LocalH3Card() {
                       ? isZh
                         ? '下载权重并启用'
                         : 'Download Weights'
-                      : isZh
-                        ? '启动本地 H3'
-                        : 'Launch Local H3'}
+                      : isNcnnSelected
+                        ? engineCopy.oneClickDownloadCta
+                        : isZh
+                          ? '启动本地 H3'
+                          : 'Launch Local H3'}
               </span>
             </Button>
           )}
@@ -418,7 +455,20 @@ export function LocalH3Card() {
         </div>
       )}
 
-      {report && (issue || isEngineReadyMissingWeights) && (
+      {/* Inference Engine Mode Switcher & Low-VRAM Selling Point */}
+      {report && (
+        <LocalH3EngineModePanel
+          report={report}
+          engineCopy={engineCopy}
+          isNcnnDefault={isNcnnDefault}
+          isNcnnSelected={isNcnnSelected}
+          ncnnRoughMode={ncnnRoughMode}
+          onSelectMode={setEngineModeOverride}
+          onSelectRoughMode={setNcnnRoughMode}
+        />
+      )}
+
+      {report && (issue || isEngineReadyMissingWeights || showNcnnGuidance) && (
         <div
           data-testid="local-h3-guidance"
           role="status"
@@ -439,8 +489,10 @@ export function LocalH3Card() {
             style={{ marginTop: 'var(--od-space-2)', flexShrink: 0, color: 'var(--otv-warning)' }}
             aria-hidden="true"
           />
-          <div className="otv-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-            {isLowDiskForWeights ? (
+          <div className="otv-muted" style={{ minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>
+            {isNcnnSelected ? (
+              ncnnGuidance
+            ) : isLowDiskForWeights ? (
               isZh
                 ? 'FL2VA 权重约 135 GB。请预留 140 GB（含缓存），或选择外接盘上的模型文件夹。'
                 : 'Allow 140 GB including cached files for FL2VA, or choose a model folder on an external drive.'
@@ -458,7 +510,7 @@ export function LocalH3Card() {
       )}
 
       {/* Hardware insufficient friendly inline fallback note (no modal / no nag) */}
-      {report && !report.canRunLocally && report.recommendationCode !== 'apple_h3c_os_unsupported' && (
+      {report && !report.canRunLocally && !isNcnnSelected && report.recommendationCode !== 'apple_h3c_os_unsupported' && (
         <div
           style={{
             display: 'flex',
@@ -599,6 +651,101 @@ export function LocalH3Card() {
           </label>
         </div>
       )}
+
+      {/* Multi-language official & bundled engine system requirements */}
+      {(() => {
+        const detectedPlatform = report?.hardware.platform ?? 'darwin';
+        const activePlatform = selectedReqPlatform ?? detectedPlatform;
+        const activeSpec =
+          requirementsCopy.platforms.find((p) => p.platform === activePlatform) ??
+          requirementsCopy.platforms[0];
+        return (
+          <div className="otv-h3-reqs" data-testid="local-h3-requirements">
+            <div className="otv-h3-reqs-header">
+              <span className="otv-h3-reqs-title">
+                <RiInformationLine size={13} aria-hidden="true" />
+                <span>{requirementsCopy.title}</span>
+              </span>
+              <div className="otv-h3-reqs-controls">
+                {showRequirements && (
+                  <div className="otv-h3-reqs-tabs" role="tablist" aria-label={requirementsCopy.title}>
+                    {requirementsCopy.platforms.map((item) => {
+                      const isActive = item.platform === activeSpec.platform;
+                      const isCurrent = report?.hardware.platform === item.platform;
+                      return (
+                        <Button
+                          key={item.platform}
+                          type="button"
+                          variant="plain"
+                          role="tab"
+                          aria-selected={isActive}
+                          data-testid={`local-h3-reqs-tab-${item.platform}`}
+                          data-active={isActive ? 'true' : undefined}
+                          className="otv-h3-reqs-tab"
+                          onClick={() => setSelectedReqPlatform(item.platform)}
+                        >
+                          {isCurrent && <span className="otv-h3-reqs-dot" aria-hidden="true" />}
+                          <span>{item.tabLabel}</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-h3-requirements-toggle"
+                  aria-expanded={showRequirements}
+                  onClick={() => setShowRequirements((prev) => !prev)}
+                >
+                  <span>{showRequirements ? requirementsCopy.collapseLabel : requirementsCopy.expandLabel}</span>
+                  {showRequirements ? (
+                    <RiArrowUpSLine size={12} aria-hidden="true" />
+                  ) : (
+                    <RiArrowDownSLine size={12} aria-hidden="true" />
+                  )}
+                </Button>
+              </div>
+            </div>
+
+            {showRequirements && (
+              <>
+                <div className="otv-h3-reqs-table-wrap" data-platform={activeSpec.platform}>
+                  <table className="otv-h3-reqs-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">{requirementsCopy.columns.item}</th>
+                        <th scope="col">{requirementsCopy.columns.minimum}</th>
+                        <th scope="col">{requirementsCopy.columns.recommended}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeSpec.rows.map((row) => (
+                        <tr key={row.key}>
+                          <th scope="row">{row.label}</th>
+                          {row.recommended !== undefined ? (
+                            <>
+                              <td>{row.minimum}</td>
+                              <td>{row.recommended}</td>
+                            </>
+                          ) : (
+                            <td colSpan={2}>{row.minimum}</td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="otv-h3-reqs-cloud-note">
+                  <RiCloudLine size={13} aria-hidden="true" style={{ flexShrink: 0, marginTop: 'var(--od-space-2)' }} />
+                  <span>{requirementsCopy.cloudNote}</span>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

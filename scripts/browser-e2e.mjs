@@ -1,15 +1,13 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
 const CHROME_PATH =
   process.env.CHROME_PATH ||
@@ -153,7 +151,7 @@ async function main() {
       page,
       'e2e-01-home-dark.png',
       'home-dashboard.png',
-      'OpenDesign TV Home Dashboard (1440x900 dark theme) with a composer, playable samples and editable templates',
+      `${BRAND.displayName} Home Dashboard (1440x900 dark theme) with a composer, playable samples and editable templates`,
     );
 
     // Check the whole grid, including the two playable samples and the partial last row.
@@ -206,7 +204,7 @@ async function main() {
     await page.waitForSelector('dialog[open] video', { hidden: true });
     assert.equal(await countProjects(), projectCount);
     assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
-    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenDesign TV');
+    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), BRAND.displayName);
     assert.ok(await page.$('.otv-announcement + [data-testid="project-tab-bar"]'));
     assert.equal(await page.$('.otv-row1-start button'), null);
     await page.click('[data-testid="home-import-menu"]');
@@ -229,7 +227,7 @@ async function main() {
       page,
       'e2e-01b-home-light.png',
       null,
-      'OpenDesign TV Home Dashboard (1440x900 light theme) matching LibTV light layout',
+      `${BRAND.displayName} Home Dashboard (1440x900 light theme) matching LibTV light layout`,
     );
     await page.click('[data-testid="sidebar-user-btn"]');
     await page.waitForSelector('[data-slot="dark-mode-option"][data-mode="dark"]', { timeout: 5_000 });
@@ -245,7 +243,7 @@ async function main() {
     assert.match(await page.$eval('[data-testid="nav-home"]', el => el.innerText.trim()), /^(创作|Create)$/);
     assert.equal(await page.$('[data-testid="tab-switcher-btn"]'), null);
     const accountUsage = '.otv-sidebar-account [data-testid="account-usage"]';
-    assert.equal((await page.$$('[data-testid="nav-usage"]')).length, 1);
+    assert.equal(await page.$('[data-testid="nav-usage"]'), null);
     assert.equal(await page.$('.otv-sidebar-usage-summary'), null);
     await page.hover(accountUsage);
     assert.equal(await page.$eval(accountUsage, el => getComputedStyle(el).textDecorationLine), 'none');
@@ -286,9 +284,9 @@ async function main() {
     }
 
     // Usage & Cost Analytics view
-    await page.click('[data-testid="nav-usage"]');
+    await page.goto(new URL('/usage', baseUrl).href, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
-    assert.ok(await page.$('[data-testid="nav-usage"][aria-current="page"]'));
+    assert.equal(new URL(page.url()).pathname, '/usage');
     assert.equal(await page.$eval(accountUsage, el => getComputedStyle(el).textDecorationLine), 'none');
     assert.equal(await page.$('.otv-user-popover'), null);
     await checkPageTitle();
@@ -298,7 +296,7 @@ async function main() {
       page,
       'e2e-11-usage-analytics.png',
       'usage-analytics.png',
-      'Usage & Cost Analytics Dashboard comparing OpenDesign TV spend vs Seedance 2.5 benchmark',
+      `Usage & Cost Analytics Dashboard comparing ${BRAND.displayName} spend vs Seedance 2.5 benchmark`,
     );
 
     // Featured Templates Remix -> opens real multi-node template project
@@ -457,7 +455,7 @@ async function main() {
       page,
       'e2e-02-canvas-dark.png',
       'canvas-workspace.png',
-      'OpenDesign TV Infinite Canvas (Fit-View) showing full Neon Rain 9:16 Short Drama DAG + Docked Agent Panel',
+      `${BRAND.displayName} Infinite Canvas (Fit-View) showing full Neon Rain 9:16 Short Drama DAG + Docked Agent Panel`,
     );
 
     // Test Branch A/B Compare button on Shot 1 Video node, then Undo it back so DAG stays clean
@@ -620,7 +618,7 @@ async function main() {
       page,
       'e2e-06-storyboard-dark.png',
       'storyboard-mode.png',
-      'OpenDesign TV v2 Storyboard Mode with Consistency Lock, Multi-Track Timeline, Shot Controls & FFmpeg Player',
+      `${BRAND.displayName} v2 Storyboard Mode with Consistency Lock, Multi-Track Timeline, Shot Controls & FFmpeg Player`,
     );
 
     await clickByText(page, '.otv-storyboard button', '返回节点画布');
@@ -684,7 +682,7 @@ async function main() {
       page,
       'e2e-09-canvas-light.png',
       'canvas-light.png',
-      'OpenDesign TV Infinite Canvas in Light Theme (Fit-View)',
+      `${BRAND.displayName} Infinite Canvas in Light Theme (Fit-View)`,
     );
 
     await page.click('[data-testid="rail-settings-btn"]');
@@ -840,7 +838,7 @@ async function main() {
       page,
       'e2e-10-narrow-900px.png',
       null,
-      'OpenDesign TV Canvas Workspace at narrow 900x720 viewport with zero horizontal overflow',
+      `${BRAND.displayName} Canvas Workspace at narrow 900x720 viewport with zero horizontal overflow`,
     );
 
     await page.click('[data-testid="tab-home-btn"]');
@@ -852,7 +850,7 @@ async function main() {
     await page.setViewport({ width: 540, height: 780, deviceScaleFactor: 2 });
     await sleep(350);
     await assertNoHorizontalOverflow(page, 'Home Narrow 540px');
-    await page.click('[data-testid="nav-usage"]');
+    await page.goto(new URL('/usage', baseUrl).href, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
     await sleep(300);
     await assertNoHorizontalOverflow(page, 'Usage Narrow 540px');

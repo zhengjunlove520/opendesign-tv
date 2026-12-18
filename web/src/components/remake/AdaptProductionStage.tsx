@@ -20,7 +20,7 @@ import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import type { AdaptWorkflowResult } from '@shared/remake-types';
 import type { AdaptProductionSettings, CanvasDocument, CanvasNode } from '@shared/types';
-import { audioModeLocked, configureProduction, readProduction, directVideoLocked, supportsDirectVideo } from '@shared/adapt-production';
+import { audioModeLocked, configureProduction, editedPortraitRisk, readProduction, directVideoLocked, supportsDirectVideo } from '@shared/adapt-production';
 import { episodeLimitWarning, planShotTiming } from '@shared/adapt-timing';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
 import { api, ApiError } from '../../api/client';
@@ -29,12 +29,17 @@ import { ProductionAccountError, productionScope } from './production-scope';
 import { remakeApi, remakeErrorMessage } from '../../api/remake';
 import { ElapsedTime, sourceClock } from './ElapsedTime';
 import { currentObservation, directVideoNotice, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
+import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { isContentSafetyError } from '../../utils/errorDisplay';
+import { videoOrders } from '../../i18n/video-orders';
 import { ProductionSettings, useProductionModels } from './ProductionSettings';
+import { isNodeDone, nodePrimaryAssetUrl, ShotOrderChoice, shotRecoveries, switchedOrderError, switchedShotOrder, type ShotRecovery } from './ShotOrderChoice';
 
 interface AdaptProductionStageProps {
   analysisId?: string;
   workflow: AdaptWorkflowResult;
+  liveCast?: boolean;
   onSettings: (next: AdaptProductionSettings) => void;
   copiedBrief: boolean;
   onOpenCanvas: () => void;
@@ -47,8 +52,10 @@ interface AdaptProductionStageProps {
 
 const issueKind = { picture: '画面', motion: '动作', sound: '声音', story: '剧情' };
 
+const isNodeContentSafety = (text: string) => isContentSafetyError(text) || /safety|风控|违规/i.test(text);
+
 function needsRevision(node?: CanvasNode) {
-  return node?.data.status === 'error' && /content_policy|safety|moderation|nsfw|风控|违规/i.test(node.data.errorMessage || '');
+  return node?.data.status === 'error' && isNodeContentSafety(node.data.errorMessage || '');
 }
 
 function humanizeNodeError(raw?: string): string {
@@ -65,22 +72,16 @@ function humanizeNodeError(raw?: string): string {
   if (lower.includes('video download failed after generation')) {
     return '视频已生成，下载未完成。请打开「无限画布」→「任务队列」→「取回原视频」。重新生成可能再次扣费。';
   }
-  if (lower.includes('membership entitlement is temporarily unavailable')) {
-    return '会员权益服务暂时不可用，未能提交图片。请稍后重试失败项。';
-  }
+  if (lower.includes('membership entitlement is temporarily unavailable')) return '会员权益服务暂时不可用，未能提交图片。请稍后重试失败项。';
   if (raw.includes('模型与声音设置')) return raw;
-  if (lower.includes('unknown or unavailable model')) {
-    return '当前模型已不可用。请打开「模型与声音设置」更换模型，再继续生成。';
-  }
+  if (lower.includes('unknown or unavailable model')) return '当前模型已不可用。请打开「模型与声音设置」更换模型，再继续生成。';
   if (/tier_model_not_entitled|tier_limit_exceeded|plan does not include|套餐不含/.test(lower)) {
     return '当前套餐不含该模型。已完成的素材会保留，请在「模型与声音设置」更换模型后继续。';
   }
   if (lower.includes('server_busy')) return '生成服务正忙。请稍后再试，已完成的素材会保留。';
-  if (lower.includes('provider_error')) {
-    return '模型服务未返回素材。可以稍后重试，或在「模型与声音设置」更换模型。';
-  }
+  if (lower.includes('provider_error')) return '模型服务未返回素材。可以稍后重试，或在「模型与声音设置」更换模型。';
   if (raw.includes('上游节点未完成')) return '正在等待前面的素材完成。';
-  if (/content_policy|safety|moderation|nsfw|风控|违规/i.test(lower)) {
+  if (isNodeContentSafety(lower)) {
     return '这一镜未通过平台内容审核。请先调整场面或台词，再拍摄。';
   }
   if (/502|503|504|timeout|aborted|network|fetch failed|econnreset/i.test(lower)) {
@@ -97,6 +98,8 @@ function humanizeNodeError(raw?: string): string {
 
 function submissionError(err: unknown) {
   if (err instanceof ProductionAccountError) return err.message;
+  const switched = switchedOrderError(err);
+  if (switched) return switched;
   if (err instanceof ApiError && (err.body as { code?: string } | null)?.code === 'account_changed') {
     void useAppStore.getState().refreshAccount(true);
     return '提交时未能确认账号和工作区，本次未提交。请核对当前账号后再试。';
@@ -104,20 +107,8 @@ function submissionError(err: unknown) {
   return humanizeNodeError(err instanceof Error ? err.message : undefined);
 }
 
-function isNodeDone(node?: CanvasNode): boolean {
-  if (!node) return false;
-  return node.data.status === 'completed' && Boolean(node.data.outputAssets?.length || node.data.outputText);
-}
-
-function nodePrimaryAssetUrl(projectId: string, node?: CanvasNode): string | null {
-  const rel = node?.data.outputAssets?.[0]?.relativePath;
-  if (!rel) return null;
-  const rev = node?.data.takeHistory?.length ?? 1;
-  return `${api.getAssetFileUrl(projectId, rel)}&v=${rev}`;
-}
-
 export function AdaptProductionStage({
-  analysisId, workflow,
+  analysisId, workflow, liveCast = false,
   onSettings,
   copiedBrief,
   onOpenCanvas,
@@ -127,6 +118,7 @@ export function AdaptProductionStage({
   onAdaptAgain,
 }: AdaptProductionStageProps) {
   const catalog = useProductionModels();
+  const t = useI18n().remake.studio;
   const pushToast = useAppStore((s) => s.pushToast);
   const displayedAccount = useAppStore(s => s.accountStatus);
   const resolveScope = async () => {
@@ -147,7 +139,7 @@ export function AdaptProductionStage({
   const [frameQueue, setFrameQueue] = useState<QueuedFrame[]>([]);
   const [frameEdits, setFrameEdits] = useState<Record<string, string>>({});
   const [jobStarted, setJobStarted] = useState<number>();
-  const [recoveries, setRecoveries] = useState<{ id: string; jobId: string; label: string; pending: boolean }[]>([]);
+  const [recoveries, setRecoveries] = useState<ShotRecovery[]>([]);
   const recovery = recoveries[0];
   const [retrieving, setRetrieving] = useState(false);
   const [nodeProgress, setNodeProgress] = useState<string>();
@@ -242,11 +234,7 @@ export function AdaptProductionStage({
     if (!candidates.length) return;
     void api.getProject(workflow.projectId).then(({ project }) => {
       if (!current) return;
-      setRecoveries(candidates.flatMap(node => {
-        const order = project.videoOrders?.find(o => o.canvasId === workflow.canvasId &&
-          o.nodeId === node.id && (o.jobId ?? o.id) === node.data.lastJobId && (o.status === 'succeeded' || o.status === 'pending'));
-        return order ? [{ id: order.id, jobId: order.jobId ?? order.id, label: node.data.label, pending: order.status === 'pending' }] : [];
-      }));
+      setRecoveries(shotRecoveries(project, workflow.canvasId, candidates));
     }).catch(() => {});
     return () => { current = false; };
   }, [canvas, isGenerating, workflow.projectId, workflow.canvasId]);
@@ -264,7 +252,8 @@ export function AdaptProductionStage({
         return;
       }
       if (result.status !== 'saved') {
-        if (mountedRef.current) pushToast('原订单尚未完成，请稍后再查。本次没有重新下单。', 'info');
+        const unconfirmed = result.waitTimedOut === 'needs_reconciliation' ? videoOrders[useAppStore.getState().locale].reconciling : undefined;
+        if (mountedRef.current) pushToast(unconfirmed ?? '原订单尚未完成，请稍后再查。本次没有重新下单。', 'info');
         return;
       }
       if (mountedRef.current) pushToast('已取回原视频，可继续拍摄。', 'success');
@@ -292,6 +281,8 @@ export function AdaptProductionStage({
 
   const settings = readProduction(canvas?.nodes ?? []);
   const direct = Boolean(settings.directVideo);
+  const portraitRisk = editedPortraitRisk(settings.videoModel, liveCast, direct);
+  const autoRisk = portraitRisk && settings.videoModelMode === 'auto';
   const denied = canvas?.nodes.filter(n => n.type === 'video' && n.data.status === 'error' &&
     n.data.errorCode === 'tier_limit_exceeded').map(n => n.data.model).filter((id): id is string => !!id);
   const activeModelDenied = Boolean(settings.videoModel && denied?.includes(settings.videoModel));
@@ -474,6 +465,10 @@ export function AdaptProductionStage({
       setStageError(null);
       return;
     }
+    if (nodeIds.some(id => nodeMap.get(id)?.type === 'video')) {
+      if (autoRisk) return setStageError(t.editedPortraitAuto);
+      if (activeModelDenied) return setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
+    }
     setStageError(null);
     setRunningMode(mode);
     try {
@@ -530,10 +525,6 @@ export function AdaptProductionStage({
     if (!latest) return;
     if (blockedShot) return showBlockedShot();
     const ids = collectPendingNodeIds();
-    if (activeModelDenied && ids.some(id => nodeMap.get(id)?.type === 'video')) {
-      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
-      return;
-    }
     if (ids.length === 0 && editorNode) {
       await handleStitchOnly();
       return;
@@ -547,10 +538,6 @@ export function AdaptProductionStage({
     if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return;
     if (blockedShot && blockedShot.num <= 2) return showBlockedShot();
     const ids = collectPendingNodeIds(Math.min(2, shotCards.length));
-    if (activeModelDenied && ids.some(id => nodeMap.get(id)?.type === 'video')) {
-      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
-      return;
-    }
     if (ids.length === 0) return;
     await runBatch('preview', ids);
   };
@@ -559,10 +546,6 @@ export function AdaptProductionStage({
     if (busy) return;
     if (blockedShot) return showBlockedShot();
     const failedIds = stats.failedNodes.map((n) => n.id);
-    if (activeModelDenied && failedIds.some(id => nodeMap.get(id)?.type === 'video')) {
-      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
-      return;
-    }
     if (failedIds.length === 0) return;
     await runBatch('retry', failedIds);
   };
@@ -587,8 +570,9 @@ export function AdaptProductionStage({
   };
 
   const handleRunSingleNode = async (
-    nodeId: string, overrides?: Record<string, unknown>, verified?: { scope: string; revision: string },
+    nodeId: string, overrides?: Record<string, unknown>, verified?: { scope: string; revision: string }, confirmedVideoOrderId?: string,
   ) => {
+    if (autoRisk && nodeMap.get(nodeId)?.type === 'video' && !overrides?.model) return setStageError(t.editedPortraitAuto);
     setStageError(null);
     setBusyNodeId(nodeId);
     try {
@@ -621,7 +605,7 @@ export function AdaptProductionStage({
         expectedRevision = saved.revision;
         if (mountedRef.current) setCanvas(saved);
       }
-      const res = await api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope);
+      const res = await api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope, undefined, undefined, confirmedVideoOrderId);
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {
@@ -901,7 +885,7 @@ export function AdaptProductionStage({
           </div>
 
           <div className="adp-row">
-            {canvas && <ProductionSettings stage="prod"
+            {canvas && <ProductionSettings stage="prod" liveCast={liveCast}
               sceneDurations={workflow.shots.some(s => s.lines) ? workflow.shots.map(s => s.requestedDurationSec ?? s.durationSec) : undefined}
               onOpenDraft={onOpenDraft} sourceLocked={!canSwitchSource} list={catalog} value={settings} busy={busy} excluded={denied}
               locked={audioModeLocked(canvas.nodes)} onChange={next => void changeSettings(next)} />}
@@ -981,6 +965,7 @@ export function AdaptProductionStage({
           </div>
         )}
 
+        {portraitRisk && !stageError && <Alert variant="neutral" description={autoRisk ? t.editedPortraitAuto : t.editedPortraitFixed} />}
         {stageError && !(pendingCheck && stageError.includes('首帧待确认')) && (
           <Alert variant="error" description={stageError} />
         )}
@@ -1128,7 +1113,8 @@ export function AdaptProductionStage({
             const reviewingShot = adjustable && revision?.number === num;
             const direction = vidNode?.data.adaptDirection;
             const shotLabel = direction ? '改拍 · ' + direction.summary : direct ? '原分镜 · ' + shot.title : shot.title;
-            const original = recoveries.find(order => order.jobId === vidNode?.data.lastJobId);
+            const original = recoveries.find(order => order.nodeId === vidNode?.id);
+            const switched = switchedShotOrder(original, vidNode, canvas, activeVideoModel);
             const checkingOrder = isGenerating && errNode === vidNode &&
               vidNode?.data.errorMessage?.includes('still pending confirmation');
             const policyHold = needsRevision(errNode);
@@ -1238,7 +1224,7 @@ export function AdaptProductionStage({
                     </div>
                   ) : checkingOrder ? (
                     <p className="adp-note">本轮结束后可查询原订单，暂时无需重拍。</p>
-                  ) : original ? (
+                  ) : switched ? null : original ? (
                     <p className="adp-note">{original.pending ? '订单待确认，查询后可取回已生成的视频。' : '云端已生成，取回原视频即可继续。'}</p>
                   ) : !redrawn && errNode ? (
                     <p className="adp-prod-shot-err">{humanizeNodeError(errNode.data.errorMessage)}</p>
@@ -1289,7 +1275,10 @@ export function AdaptProductionStage({
                         disabled={busy || revision?.generating} icon={<Wand2 size={12} aria-hidden="true" />}
                         onClick={() => setRevision({ number: num, note: '' })}>导演调整这一镜</Button>
                     )}
-                    {checkingOrder ? null : original ? (
+                    {checkingOrder ? null : switched && vidNode ? (
+                      <ShotOrderChoice number={num} order={switched.order} busy={busy} onCheck={() => retrieveOriginal(switched.id)}
+                        onConfirmNew={() => void handleRunSingleNode(vidNode.id, switched.overrides, undefined, switched.id)} />
+                    ) : original ? (
                       <Button type="button" variant="secondary" size="sm" disabled={busy}
                         data-testid={'adapt-recover-video-' + num}
                         aria-label={'第 ' + num + ' 镜' + (original.pending ? '查询原订单' : '取回原视频')}

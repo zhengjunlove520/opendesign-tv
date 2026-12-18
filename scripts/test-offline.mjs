@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { liveCases, liveFiles } from './test-live-exclusions.mjs';
@@ -127,6 +127,9 @@ try {
   const browser = files.filter(file => isBrowserTest(file) && !quarantine.has(file));
   const heavy = browser.filter(file => HEAVY_3D_FILES.has(file));
   const regular = browser.filter(file => !HEAVY_3D_FILES.has(file));
+  const started = performance.now();
+  const recovered = [];
+  const persistent = [];
   let passed = run('node', node, positive(process.env.OPENTV_TEST_CONCURRENCY, 6)).ok;
   const retry = [];
   for (const result of [
@@ -138,8 +141,13 @@ try {
   }
   for (const [index, file] of retry.entries()) {
     console.log('Retrying isolated browser failure once: ' + file);
-    if (run('retry-' + index, [file], 1).ok) warn('FLAKY ' + file + ' passed on the isolated retry.');
-    else passed = false;
+    if (run('retry-' + index, [file], 1).ok) {
+      recovered.push(file);
+      warn('FLAKY ' + file + ' passed on the isolated retry.');
+    } else {
+      persistent.push(file);
+      passed = false;
+    }
   }
   let quarantineIndex = 0;
   for (const [file, issue] of quarantine) {
@@ -147,6 +155,12 @@ try {
     if (!files.includes(file)) continue;
     const result = run(`quarantine-${issue}-${quarantineIndex++}`, [file], 1);
     warn(`QUARANTINE ${issue} ${file} ${result.ok ? 'passed' : 'failed'}`);
+  }
+  if (dir) {
+    writeFileSync(join(dir, 'flaky-events.json'), JSON.stringify({
+      time: Date.now(), durationMs: Math.ceil(performance.now() - started),
+      files: browser, recovered, persistent,
+    }));
   }
   if (!passed) process.exitCode = 1;
 } finally {

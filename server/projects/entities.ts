@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isLocalCodingAgentModel, LOCAL_CODING_AGENT_PROVIDER_ID } from '../../shared/local-agent-models.ts';
@@ -253,7 +254,7 @@ ${sourceText}
 
 严格返回 JSON：{"entities":[{"name":"林夜","kind":"character","description":"黑风衣侦探，右眉骨微疤","visualPrompt":"East Asian male detective late 20s, dark trench coat, subtle scar above right eyebrow, damp black hair","voiceId":"Fenrir"}]}`,
       systemPrompt:
-        '你是 OpenDesign TV 影视制片美术总监。只输出合法 JSON 对象，确保 character 的 visualPrompt 精准、可直接用于角色三视图和分镜生成。',
+        `你是 ${BRAND.displayName} 影视制片美术总监。只输出合法 JSON 对象，确保 character 的 visualPrompt 精准、可直接用于角色三视图和分镜生成。`,
       responseFormatJson: true,
     });
     try {

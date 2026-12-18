@@ -128,13 +128,21 @@
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   overflow: hidden;
   background: var(--otv-bg);
+}
+
+.otv-sc-keychain-alert {
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--otv-border);
+  background: var(--otv-surface-1);
 }
 
 .otv-sc-page {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
   padding: var(--od-space-28) var(--od-space-32) var(--od-space-56);
 }
@@ -468,6 +476,11 @@
   color: var(--otv-warning);
 }
 
+.otv-sc-pill--danger {
+  background: var(--otv-danger-soft);
+  color: var(--otv-danger);
+}
+
 .otv-sc-pill--accent {
   background: var(--otv-accent-soft);
   color: var(--otv-accent-text);
@@ -484,6 +497,18 @@
   border-radius: 50%;
   background: var(--otv-success);
   flex-shrink: 0;
+}
+
+.otv-sc-dot--unchecked {
+  background: var(--otv-text-3);
+}
+
+.otv-sc-dot--warning {
+  background: var(--otv-warning);
+}
+
+.otv-sc-dot--danger {
+  background: var(--otv-danger);
 }
 
 /* ==================== 3-COLUMN MASTER-DETAIL (PROVIDERS & LOCAL AGENTS) ==================== */
@@ -1257,5 +1282,150 @@
     right: var(--od-space-12);
     bottom: var(--od-space-12);
     max-width: min(360px, calc(100vw - var(--od-space-24)));
+  }
+}
+
+/* ==================== Local H3 System Requirements ==================== */
+.otv-h3-reqs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-10);
+  padding: var(--od-space-12) var(--od-space-14);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-inset);
+  border: 1px solid var(--otv-border-subtle);
+}
+
+.otv-h3-reqs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  flex-wrap: wrap;
+}
+
+.otv-h3-reqs-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-sm);
+  font-weight: 600;
+  color: var(--otv-text-1);
+}
+
+.otv-h3-reqs-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-8);
+  flex-wrap: wrap;
+}
+
+.otv-h3-reqs-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-2);
+  padding: var(--od-space-2);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-surface-1);
+  border: 1px solid var(--otv-border-subtle);
+}
+
+.otv-h3-reqs-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  padding: var(--od-space-4) var(--od-space-10);
+  border-radius: var(--od-radius-sm);
+  border: 0;
+  background: transparent;
+  color: var(--otv-text-3);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.otv-h3-reqs-tab:hover {
+  color: var(--otv-text-1);
+}
+
+.otv-h3-reqs-tab[data-active='true'] {
+  background: var(--otv-elevated);
+  color: var(--otv-text-1);
+  font-weight: 600;
+  box-shadow: var(--otv-shadow-xs);
+}
+
+.otv-h3-reqs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-accent);
+  flex-shrink: 0;
+}
+
+.otv-h3-reqs-table-wrap {
+  border-radius: var(--otv-radius-sm);
+  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-surface-1);
+  overflow: hidden;
+}
+
+.otv-h3-reqs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--od-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.otv-h3-reqs-table th,
+.otv-h3-reqs-table td {
+  padding: var(--od-space-8) var(--od-space-12);
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.45;
+  border-bottom: 1px solid var(--otv-border-subtle);
+}
+
+.otv-h3-reqs-table tbody tr:last-child th,
+.otv-h3-reqs-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.otv-h3-reqs-table thead th {
+  font-weight: 600;
+  color: var(--otv-text-3);
+  background: var(--otv-inset);
+}
+
+.otv-h3-reqs-table tbody th {
+  width: 96px;
+  font-weight: 500;
+  color: var(--otv-text-3);
+  white-space: nowrap;
+}
+
+.otv-h3-reqs-table tbody td {
+  color: var(--otv-text-1);
+  overflow-wrap: anywhere;
+}
+
+.otv-h3-reqs-cloud-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .otv-h3-reqs-table th,
+  .otv-h3-reqs-table td {
+    padding: var(--od-space-6) var(--od-space-8);
+  }
+
+  .otv-h3-reqs-table tbody th {
+    width: 72px;
   }
 }

@@ -15,7 +15,7 @@ import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTrigger } from 'open-design-ui/dropdown';
-import { IconButton } from 'open-design-ui/icon-button';
+import { IconButton, iconSizeStyles } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import { useHref } from 'react-router';
 import type { CanvasNode, TemplateBeat } from '@shared/types';
@@ -505,7 +505,6 @@ interface TemplateDetailModalProps {
   onSelect: (next: FeaturedCanvasCase) => void;
   onSelectCategory: (cat: Exclude<FeaturedCategory, 'recommended'>) => void;
   onRemix: (item: FeaturedCanvasCase) => void;
-  onOpenCanvas: (item: FeaturedCanvasCase) => void;
 }
 
 export function TemplateDetailModal({
@@ -518,7 +517,6 @@ export function TemplateDetailModal({
   onSelect,
   onSelectCategory,
   onRemix,
-  onOpenCanvas,
 }: TemplateDetailModalProps) {
   const t = useI18n();
   const featuredHref = useHref('/featured');
@@ -534,6 +532,7 @@ export function TemplateDetailModal({
   const [activeTab, setActiveTab] = useState<'primary' | 'prompt'>('primary');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [modelsExpanded, setModelsExpanded] = useState(false);
   const [mediaDims, setMediaDims] = useState<{ id: string; w: number; h: number } | null>(null);
   const [failedCoverSrc, setFailedCoverSrc] = useState<string | null>(null);
   const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null);
@@ -579,6 +578,7 @@ export function TemplateDetailModal({
     window.clearTimeout(shareTimerRef.current);
     setCopiedPrompt(false);
     setCopiedShare(false);
+    setModelsExpanded(false);
     setMediaDims(null);
     setFailedCoverSrc(null);
     setFailedVideoKey(null);
@@ -791,145 +791,149 @@ export function TemplateDetailModal({
                 </div>
               </div>
 
-              <aside className="otv-tpl-inspector">
-                <div className="otv-tpl-pills">
-                  <span className="otv-tpl-pill otv-tpl-pill-mode" data-mode={mode}>
-                    <span className="otv-tpl-dot" aria-hidden="true" />
-                    {modeLabel}
-                  </span>
-                  {categoryLabel && <span className="otv-tpl-pill">{categoryLabel}</span>}
-                  <span className="otv-tpl-pill">{item.aspectRatio}</span>
-                </div>
-
-                <h2 className="otv-tpl-title" id="otv-tpl-dialog-title">{title}</h2>
-                {subtitle && <p className="otv-tpl-desc">{subtitle}</p>}
-
-                <div className="otv-tpl-metrics">
-                  {hasWorkflow && (
-                    <div className="otv-tpl-metric">
-                      <span className="otv-tpl-metric-label">{zh ? '工作流节点' : 'Workflow Nodes'}</span>
-                      <strong className="otv-tpl-metric-val">
-                        {`${item.nodeCount} ${zh ? '个节点' : 'nodes'}`}
-                      </strong>
+              <div className="otv-tpl-inspector-slot">
+                <aside className="otv-tpl-inspector">
+                  <div className="otv-tpl-inspector-scroll">
+                    <div className="otv-tpl-pills">
+                      <span className="otv-tpl-pill otv-tpl-pill-mode" data-mode={mode}>
+                        <span className="otv-tpl-dot" aria-hidden="true" />
+                        {modeLabel}
+                      </span>
+                      {categoryLabel && <span className="otv-tpl-pill">{categoryLabel}</span>}
+                      <span className="otv-tpl-pill">{item.aspectRatio}</span>
                     </div>
-                  )}
-                  <div className="otv-tpl-metric">
-                    <span className="otv-tpl-metric-label">{zh ? '预估单次成本' : 'Est. Cost'}</span>
-                    <strong className="otv-tpl-metric-val">{item.estCost || '~$0.25'}</strong>
-                  </div>
-                  <div className="otv-tpl-metric">
-                    <span className="otv-tpl-metric-label">{metric4Label}</span>
-                    <strong className="otv-tpl-metric-val" title={metric4Value}>{metric4Value}</strong>
-                  </div>
-                </div>
 
-                {resolvedModels.length > 0 && (
-                  <div className="otv-tpl-section">
-                    <span className="otv-tpl-section-label">{zh ? '使用模型' : 'Models'}</span>
-                    <div className="otv-tpl-chips">
-                      {resolvedModels.map((model) => (
-                        <span key={model} className="otv-tpl-chip">{model}</span>
-                      ))}
+                    <h2 className="otv-tpl-title" id="otv-tpl-dialog-title">{title}</h2>
+                    {subtitle && <p className="otv-tpl-desc" title={subtitle}>{subtitle}</p>}
+
+                    <div className="otv-tpl-metrics">
+                      {hasWorkflow && (
+                        <div className="otv-tpl-metric">
+                          <span className="otv-tpl-metric-label">{zh ? '工作流节点' : 'Workflow Nodes'}</span>
+                          <strong className="otv-tpl-metric-val">
+                            {`${item.nodeCount} ${zh ? '个节点' : 'nodes'}`}
+                          </strong>
+                        </div>
+                      )}
+                      <div className="otv-tpl-metric">
+                        <span className="otv-tpl-metric-label">{zh ? '预估单次成本' : 'Est. Cost'}</span>
+                        <strong className="otv-tpl-metric-val">{item.estCost || '~$0.25'}</strong>
+                      </div>
+                      <div className="otv-tpl-metric">
+                        <span className="otv-tpl-metric-label">{metric4Label}</span>
+                        <strong className="otv-tpl-metric-val" title={metric4Value}>{metric4Value}</strong>
+                      </div>
                     </div>
+
+                    {resolvedModels.length > 0 && (() => {
+                      const MAX_VISIBLE_MODELS = 4;
+                      const hiddenCount = resolvedModels.length - MAX_VISIBLE_MODELS;
+                      const visibleModels = modelsExpanded || hiddenCount <= 0
+                        ? resolvedModels
+                        : resolvedModels.slice(0, MAX_VISIBLE_MODELS);
+                      return (
+                        <div className="otv-tpl-section">
+                          <span className="otv-tpl-section-label">{zh ? '使用模型' : 'Models'}</span>
+                          <div className="otv-tpl-chips">
+                            {visibleModels.map((model) => (
+                              <span key={model} className="otv-tpl-chip">{model}</span>
+                            ))}
+                            {hiddenCount > 0 && (
+                              <Button
+                                type="button"
+                                variant="plain"
+                                className="otv-tpl-chip otv-tpl-chip-toggle"
+                                aria-expanded={modelsExpanded}
+                                onClick={() => setModelsExpanded((prev) => !prev)}
+                              >
+                                {modelsExpanded ? (zh ? '收起' : 'Less') : `+${hiddenCount}`}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
-                )}
 
-                <div className="otv-tpl-actions">
-                  <div className="otv-tpl-actions-row">
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="lg"
-                      className="otv-tpl-cta-primary"
-                      data-testid="use-preview-template"
-                      disabled={busy}
-                      loading={openingCaseId === item.id}
-                      onClick={() => {
-                        closingViaActionRef.current = true;
-                        onClose();
-                        onRemix(item);
-                      }}
-                    >
-                      {zh ? '一键做同款' : 'Remix Template'}
-                    </Button>
+                  <div className="otv-tpl-actions">
+                    <div className="otv-tpl-actions-row">
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="lg"
+                        className="otv-tpl-cta-primary"
+                        data-testid="use-preview-template"
+                        disabled={busy}
+                        loading={openingCaseId === item.id}
+                        onClick={() => {
+                          closingViaActionRef.current = true;
+                          onClose();
+                          onRemix(item);
+                        }}
+                      >
+                        {zh ? '一键做同款' : 'Remix Template'}
+                      </Button>
 
-                    {!canOpenCanvas && (
+                      {!canOpenCanvas && (
+                        <IconButton
+                          type="button"
+                          variant="secondary"
+                          size="lg"
+                          aria-label={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
+                          title={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
+                          data-icon-tooltip={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
+                          icon={copiedPrompt ? <RiCheckLine size={16} /> : <RiFileCopyLine size={16} />}
+                          onClick={() => void handleCopyPrompt()}
+                        />
+                      )}
+
+                      {item.sourceUrl && (
+                        <a
+                          className={`${buttonClasses('secondary', iconSizeStyles.lg)} otv-tpl-icon-link`}
+                          href={item.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
+                          aria-label={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
+                          data-icon-tooltip={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
+                          data-testid="template-source-link"
+                        >
+                          <RiExternalLinkLine size={16} aria-hidden="true" />
+                        </a>
+                      )}
+
                       <IconButton
                         type="button"
                         variant="secondary"
                         size="lg"
-                        aria-label={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
-                        title={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
-                        data-icon-tooltip={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
-                        icon={copiedPrompt ? <RiCheckLine size={16} /> : <RiFileCopyLine size={16} />}
-                        onClick={() => void handleCopyPrompt()}
+                        aria-label={zh ? '分享模板链接' : 'Share template'}
+                        title={copiedShare ? (zh ? '已复制链接' : 'Link copied') : (zh ? '复制模板链接' : 'Copy template link')}
+                        data-icon-tooltip={copiedShare ? (zh ? '已复制链接' : 'Link copied') : (zh ? '复制模板链接' : 'Copy template link')}
+                        icon={copiedShare ? <RiCheckLine size={16} /> : <RiShareLine size={16} />}
+                        onClick={() => void handleShare()}
                       />
-                    )}
+                    </div>
 
-                    {item.sourceUrl && (
+                    {item.sourceUrl && isMultiEpisode && (
                       <a
-                        className={`${buttonClasses('secondary', buttonSizes.lg)} otv-tpl-icon-link`}
+                        className="otv-tpl-series-link"
                         href={item.sourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        title={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
-                        aria-label={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
-                        data-icon-tooltip={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
-                        data-testid="template-source-link"
                       >
-                        <RiExternalLinkLine size={16} aria-hidden="true" />
+                        <span>{zh ? `查看完整剧集（${item.episodesLabel}）` : `View full series (${item.episodesLabel})`}</span>
+                        <RiExternalLinkLine size={12} aria-hidden="true" />
                       </a>
                     )}
 
-                    <IconButton
-                      type="button"
-                      variant="secondary"
-                      size="lg"
-                      aria-label={zh ? '分享模板链接' : 'Share template'}
-                      title={copiedShare ? (zh ? '已复制链接' : 'Link copied') : (zh ? '复制模板链接' : 'Copy template link')}
-                      data-icon-tooltip={copiedShare ? (zh ? '已复制链接' : 'Link copied') : (zh ? '复制模板链接' : 'Copy template link')}
-                      icon={copiedShare ? <RiCheckLine size={16} /> : <RiShareLine size={16} />}
-                      onClick={() => void handleShare()}
-                    />
+                    {isMultiEpisode && (
+                      <p className="otv-tpl-footnote">
+                        {zh ? '连载剧集模板仅收录第 1 集（EP01）作为预览参考。' : 'Serialized templates include Episode 1 (EP01) only.'}
+                      </p>
+                    )}
                   </div>
-
-                  {canOpenCanvas && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="md"
-                      className="otv-tpl-cta-secondary"
-                      data-testid="open-template-canvas"
-                      disabled={busy}
-                      onClick={() => {
-                        closingViaActionRef.current = true;
-                        onClose();
-                        onOpenCanvas(item);
-                      }}
-                    >
-                      {zh ? '直接打开原画布' : 'Open Canvas'}
-                    </Button>
-                  )}
-
-                  {item.sourceUrl && isMultiEpisode && (
-                    <a
-                      className="otv-tpl-series-link"
-                      href={item.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <span>{zh ? `查看完整剧集（${item.episodesLabel}）` : `View full series (${item.episodesLabel})`}</span>
-                      <RiExternalLinkLine size={12} aria-hidden="true" />
-                    </a>
-                  )}
-                </div>
-
-                {isMultiEpisode && (
-                  <p className="otv-tpl-footnote">
-                    {zh ? '连载剧集模板仅收录第 1 集（EP01）作为预览参考。' : 'Serialized templates include Episode 1 (EP01) only.'}
-                  </p>
-                )}
-              </aside>
+                </aside>
+              </div>
             </div>
 
             <div className="otv-tpl-tabs-block">
@@ -982,8 +986,8 @@ export function TemplateDetailModal({
 
                       <p className="otv-tpl-workflow-note">
                         {zh
-                          ? `包含 ${item.nodeCount} 个可编辑工作流节点${item.hasBundle ? '（完整工程包）' : ''}，打开画布后可逐节点替换提示词、参考图与模型，不会自动扣费生成。`
-                          : `Includes ${item.nodeCount} editable workflow nodes. Opening creates a copy in your workspace without auto-generating.`}
+                          ? '打开后仅复制到你的工作区，可自由替换提示词与模型，不会自动运行扣费。'
+                          : 'Opening copies this workflow to your workspace without auto-generating.'}
                       </p>
                     </div>
                   ) : (

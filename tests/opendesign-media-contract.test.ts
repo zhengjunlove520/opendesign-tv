@@ -4,6 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { ProjectStore } from '../server/projects/store.ts';
+import { openDesignModelSupportsRequest } from '../shared/model-capabilities.ts';
+import {
+  buildModeSwitchAutoModelToast,
+  countNodeMediaInputs,
+  isStrictVideoTaskMode,
+  resolveNodeModeSwitchPatch,
+  resolveVideoModelSelectionPlan,
+} from '../web/src/components/canvas/nodeModeSelection.ts';
 import {
   buildOpenDesignImagePayload,
   buildOpenDesignVideoPayload,
@@ -108,6 +116,21 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     assert.equal(desc.supportsReferenceImages, true);
     assert.equal(desc.supportsFirstLastFrame, false);
     assert.equal(desc.supportsAudioOutput, true);
+    assert.equal(openDesignModelSupportsRequest(desc, 'video', { mode: 'image-to-video' }), true);
+    assert.equal(openDesignModelSupportsRequest(desc, 'video', { mode: 'reference-to-video' }), false);
+    assert.throws(
+      () =>
+        buildOpenDesignVideoPayload(
+          {
+            modelId: 'doubao-seedance-2-5-flash-261115',
+            mode: 'reference-to-video',
+            prompt: 'dance',
+            images: [{ asset_id: 'img-1', role: 'reference' }],
+          },
+          desc,
+        ),
+      /不支持「全能参考/,
+    );
     assert.equal(desc.defaultParams?.aspectRatio, '16:9');
     assert.equal(desc.defaultParams?.resolution, '720p');
     assert.equal(desc.defaultParams?.durationSec, 5);
@@ -167,7 +190,12 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     assert.equal(payload.ratio, 'adaptive');
     assert.equal('aspect_ratio' in payload, false);
 
-    // Reference-only images (not first_frame/last_frame) keep the requested fixed ratio.
+    // Reference-only images (not first_frame/last_frame) keep the requested fixed ratio
+    // on models that advertise reference-to-video support.
+    const multiRefSeedance = normalizeOpenDesignRow({
+      ...SEEDANCE_FLASH_ROW,
+      recommended_capabilities: ['MULTI_REFERENCE'],
+    })!;
     const refPayload = buildOpenDesignVideoPayload(
       {
         modelId: 'doubao-seedance-2-5-flash-261115',
@@ -175,9 +203,210 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
         images: [{ asset_id: 'asset-ref', role: 'reference' }],
         aspectRatio: '16:9',
       },
-      seedance,
+      multiRefSeedance,
     );
     assert.equal(refPayload.ratio, '16:9');
+  });
+
+  it('switches away from Seedance 2.5 Flash to a reference-capable model when selecting reference-to-video', () => {
+    const seedance = normalizeOpenDesignRow(SEEDANCE_FLASH_ROW)!;
+    const happywan = normalizeOpenDesignRow({
+      model: 'happywan',
+      kind: 'video',
+      display_name: 'HappyWan',
+      recommended_capabilities: ['MULTI_REFERENCE'],
+      capabilities: {
+        max_input_images: 50,
+        max_input_videos: 10,
+        durations: { values: [2, 3, 4, 5], default: 5 },
+        resolutions: { values: ['480p', '720p'], default: '720p' },
+        ratios: { values: ['adaptive', '9:16', '16:9'], default: '16:9' },
+      },
+    })!;
+    const patch = resolveNodeModeSwitchPatch({
+      nodeType: 'video',
+      nodeData: {
+        nodeType: 'video',
+        label: '视频节点',
+        status: 'idle',
+        mode: 'image-to-video',
+        model: seedance.id,
+        providerId: 'opendesign-account',
+      },
+      modeId: 'reference-to-video',
+      models: [seedance, happywan],
+      providers: [{ id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: true }],
+      accountStatus: { mode: 'opendesign', signedIn: true, connectorInstalled: true, checkedAt: '2026-12-17T00:00:00Z' },
+    });
+    assert.equal(patch.mode, 'reference-to-video');
+    assert.equal(patch.model, happywan.id);
+    assert.equal(patch.providerId, 'opendesign-account');
+
+    const toast = buildModeSwitchAutoModelToast({
+      nodeType: 'video',
+      modeId: patch.mode!,
+      previousModelId: seedance.id,
+      previousModel: seedance,
+      nextModelId: patch.model,
+      nextProviderId: patch.providerId,
+      models: [seedance, happywan],
+      isZh: true,
+    });
+    assert.match(toast ?? '', /Seedance 2\.5 Flash/);
+    assert.match(toast ?? '', /全能参考/);
+    assert.match(toast ?? '', /HappyWan/);
+
+    // No toast when model does not change
+    assert.equal(
+      buildModeSwitchAutoModelToast({
+        nodeType: 'video',
+        modeId: 'image-to-video',
+        previousModelId: seedance.id,
+        previousModel: seedance,
+        nextModelId: undefined,
+        models: [seedance, happywan],
+        isZh: true,
+      }),
+      undefined,
+    );
+  });
+
+  it('plans explicit mode-preserving or media-aware cross-mode switches when picking video models', () => {
+    const seedanceSingle = normalizeOpenDesignRow(SEEDANCE_FLASH_ROW)!;
+    const seedanceFlf = normalizeOpenDesignRow({
+      ...SEEDANCE_FLASH_ROW,
+      model: 'doubao-seedance-2-5-flf',
+      display_name: 'Seedance 2.5 FLF',
+      capabilities: { ...SEEDANCE_FLASH_ROW.capabilities, max_input_images: 2 },
+    })!;
+    const happywan = normalizeOpenDesignRow({
+      model: 'happywan',
+      kind: 'video',
+      display_name: 'HappyWan',
+      recommended_capabilities: ['MULTI_REFERENCE'],
+      capabilities: {
+        max_input_images: 50,
+        max_input_videos: 10,
+        durations: { values: [2, 3, 4, 5], default: 5 },
+        resolutions: { values: ['480p', '720p'], default: '720p' },
+        ratios: { values: ['adaptive', '9:16', '16:9'], default: '16:9' },
+      },
+    })!;
+    const t2vOnly = {
+      id: 'minimax/h3-developer/text-to-video',
+      name: 'MiniMax H3 T2V',
+      displayName: 'MiniMax H3 T2V',
+      providerId: 'atlascloud',
+      providerKind: 'atlascloud' as const,
+      modality: 'video' as const,
+      costTier: 'standard' as const,
+      categories: ['TEXT-TO-VIDEO'],
+      supportedModes: ['text-to-video'],
+    };
+
+    // 1. Compatible model keeps reference-to-video unchanged
+    const happyPlan = resolveVideoModelSelectionPlan({
+      model: happywan,
+      currentMode: 'reference-to-video',
+      media: { imageCount: 1, videoCount: 0, audioCount: 0 },
+      isZh: true,
+    });
+    assert.equal(happyPlan.compatible, true);
+    assert.equal(happyPlan.targetMode, 'reference-to-video');
+    assert.equal(happyPlan.modeChanged, false);
+
+    // 2. Incompatible Flash with 1 image offers image-to-video (never silently text-to-video)
+    const flashOneImg = resolveVideoModelSelectionPlan({
+      model: seedanceSingle,
+      currentMode: 'reference-to-video',
+      media: { imageCount: 1, videoCount: 0, audioCount: 0 },
+      isZh: true,
+    });
+    assert.equal(flashOneImg.compatible, false);
+    assert.equal(flashOneImg.targetMode, 'image-to-video');
+    assert.equal(flashOneImg.modeChanged, true);
+    assert.equal(flashOneImg.switchActionLabel, '切为首帧生视频');
+    assert.match(flashOneImg.incompatibilityNote ?? '', /用作首帧/);
+    assert.match(flashOneImg.toastMessage ?? '', /首帧生视频/);
+
+    // 3. Incompatible 2-frame model with 2 images recommends first-last-frame
+    const flfTwoImgs = resolveVideoModelSelectionPlan({
+      model: seedanceFlf,
+      currentMode: 'reference-to-video',
+      media: { imageCount: 2, videoCount: 0, audioCount: 0 },
+      isZh: true,
+    });
+    assert.equal(flfTwoImgs.compatible, false);
+    assert.equal(flfTwoImgs.targetMode, 'first-last-frame');
+    assert.equal(flfTwoImgs.switchActionLabel, '切为首尾帧');
+
+    // 4. Incompatible single-frame model with 2 images falls back to image-to-video and warns clearly
+    const singleTwoImgs = resolveVideoModelSelectionPlan({
+      model: seedanceSingle,
+      currentMode: 'reference-to-video',
+      media: { imageCount: 2, videoCount: 0, audioCount: 0 },
+      isZh: true,
+    });
+    assert.equal(singleTwoImgs.targetMode, 'image-to-video');
+    assert.match(singleTwoImgs.incompatibilityNote ?? '', /仅支持单张首帧/);
+
+    // 5. Even with 0 connected images, picking Flash from reference-to-video prefers image-to-video over text-to-video
+    const flashZeroImgs = resolveVideoModelSelectionPlan({
+      model: seedanceSingle,
+      currentMode: 'reference-to-video',
+      media: { imageCount: 0, videoCount: 0, audioCount: 0 },
+      isZh: true,
+    });
+    assert.equal(flashZeroImgs.targetMode, 'image-to-video');
+
+    // 6. Pure text-to-video model with connected image explicitly warns media will be ignored
+    const t2vWithImg = resolveVideoModelSelectionPlan({
+      model: t2vOnly,
+      currentMode: 'reference-to-video',
+      media: { imageCount: 1, videoCount: 0, audioCount: 0 },
+      isZh: true,
+    });
+    assert.equal(t2vWithImg.targetMode, 'text-to-video');
+    assert.match(t2vWithImg.incompatibilityNote ?? '', /不使用当前素材/);
+
+    // 7. Strict standalone video task modes and media input counting
+    assert.equal(isStrictVideoTaskMode('video-extend'), true);
+    assert.equal(isStrictVideoTaskMode('lipsync'), true);
+    assert.equal(isStrictVideoTaskMode('upscale'), true);
+    assert.equal(isStrictVideoTaskMode('reference-to-video'), false);
+    assert.equal(isStrictVideoTaskMode('image-to-video'), false);
+
+    const videoNode = {
+      id: 'v1',
+      type: 'video' as const,
+      position: { x: 400, y: 0 },
+      data: {
+        nodeType: 'video' as const,
+        label: 'Video',
+        status: 'idle' as const,
+        inputAssets: [{ id: 'a1', kind: 'image' as const, name: 'local.png', relativePath: 'assets/local.png', createdAt: '' }],
+      },
+    };
+    const counts = countNodeMediaInputs(
+      {
+        id: 'c1',
+        projectId: 'p1',
+        name: 'Canvas',
+        nodes: [
+          { id: 'img1', type: 'image', position: { x: 0, y: 0 }, data: { nodeType: 'image', label: 'Img', status: 'completed' } },
+          { id: 'vid0', type: 'video', position: { x: 0, y: 100 }, data: { nodeType: 'video', label: 'Vid', status: 'completed' } },
+          videoNode,
+        ],
+        edges: [
+          { id: 'e1', source: 'img1', target: 'v1', targetHandle: 'ref_image' },
+          { id: 'e2', source: 'vid0', target: 'v1', targetHandle: 'video' },
+        ],
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+      },
+      videoNode,
+    );
+    assert.deepEqual(counts, { imageCount: 2, videoCount: 1, audioCount: 0 });
   });
 
   it('respects per-model generate_audio constraints for wan-2.7 and magi-2', () => {

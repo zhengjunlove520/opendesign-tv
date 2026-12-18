@@ -1,3 +1,4 @@
+import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { InlineVideo } from '@/components/common/InlineVideo';
 import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
@@ -88,7 +89,7 @@ export const StoryboardView: React.FC = () => {
   const queueAgentMention = useAppStore((s) => s.queueAgentMention);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const isZh = locale === 'zh-CN';
+  const { storyboard: copy, isZh, locale: errorLocale } = getInteractiveStudioCopy(locale);
   const qCopy = queueCopy[locale];
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const nodes = canvas?.nodes ?? [];
@@ -212,18 +213,15 @@ export const StoryboardView: React.FC = () => {
     setSelectedItemId(history[nextIdx] ?? null);
   };
 
-  const returnToCanvas = () => {
-    setViewMode('canvas');
-    if (activeProjectId) {
-      void navigate(buildWorkspacePath(activeProjectId, 'canvas', activeCanvasId));
-    }
+  const switchView = (mode: 'canvas' | 'interactive') => {
+    setViewMode(mode);
+    if (activeProjectId) void navigate(buildWorkspacePath(activeProjectId, mode, activeCanvasId));
   };
 
   const locateNodeOnCanvas = (nodeId: string) => {
     selectNode(nodeId);
-    setViewMode('canvas');
+    switchView('canvas');
     if (activeProjectId) {
-      void navigate(buildWorkspacePath(activeProjectId, 'canvas', activeCanvasId));
       window.setTimeout(() => {
         window.dispatchEvent(new CustomEvent('opentv:focus-node', { detail: { nodeId } }));
       }, 120);
@@ -267,7 +265,7 @@ export const StoryboardView: React.FC = () => {
       for (const file of Array.from(files)) {
         lastAsset = await uploadAsset(activeProjectId, file);
       }
-      pushToast(isZh ? `已上传 ${files.length} 个项目素材` : `Uploaded ${files.length} media file(s)`, 'success');
+      pushToast(copy.uploaded(files.length), 'success');
       if (lastAsset && (lastAsset.kind === 'audio' || lastAsset.kind === 'image' || lastAsset.kind === 'video')) {
         navigateSelection(`asset:${lastAsset.relativePath || lastAsset.id}`);
       }
@@ -282,18 +280,7 @@ export const StoryboardView: React.FC = () => {
     setAddMenuOpen(false);
     const created = addNode(kind, {
       data: {
-        label:
-          kind === 'image'
-            ? isZh
-              ? '新建图片节点'
-              : 'New Image'
-            : kind === 'video'
-              ? isZh
-                ? '新建视频节点'
-                : 'New Video'
-              : isZh
-                ? '新建音频节点'
-                : 'New Audio',
+        label: copy.newNode[kind],
       },
     });
     if (created) {
@@ -309,7 +296,7 @@ export const StoryboardView: React.FC = () => {
     if (asVideoFirstFrame && item.kind === 'image') {
       const created = addNode('video', {
         data: {
-          label: `${item.title} · ${isZh ? '视频' : 'Video'}`,
+          label: `${item.title} · ${copy.video}`,
           mode: 'image-to-video',
           inputAssets: [{ ...asset, role: 'first_frame' }],
           ...(inferredAr ? { aspectRatio: inferredAr } : {}),
@@ -336,7 +323,7 @@ export const StoryboardView: React.FC = () => {
     if (created) {
       selectNode(created.id);
       navigateSelection(`node:${created.id}`);
-      pushToast(isZh ? `已转为画布节点「${created.data.label}」` : `Converted "${created.data.label}" to node`, 'success');
+      pushToast(copy.converted(created.data.label), 'success');
     }
   };
 
@@ -346,7 +333,7 @@ export const StoryboardView: React.FC = () => {
     if (selectedItem.node) {
       deleteNode(selectedItem.node.id);
       closeDetail();
-      pushToast(isZh ? `已删除节点「${selectedItem.title}」` : `Deleted node "${selectedItem.title}"`, 'info');
+      pushToast(copy.deletedNode(selectedItem.title), 'info');
       return;
     }
     if (selectedItem.asset?.relativePath) {
@@ -354,7 +341,7 @@ export const StoryboardView: React.FC = () => {
         await api.deleteAsset(activeProjectId, selectedItem.asset.relativePath);
         await refreshProjectAssets(activeProjectId);
         closeDetail();
-        pushToast(isZh ? `已删除本地素材「${selectedItem.title}」` : `Deleted asset "${selectedItem.title}"`, 'info');
+        pushToast(copy.deletedAsset(selectedItem.title), 'info');
       } catch (err) {
         pushToast(err instanceof Error ? err.message : 'Delete failed', 'error');
       }
@@ -374,7 +361,7 @@ export const StoryboardView: React.FC = () => {
       .filter(Boolean);
 
     if (clipPaths.length === 0) {
-      pushToast(isZh ? '暂无已生成的视频片段，请先运行视频节点' : 'No generated video clips ready to stitch', 'warning');
+      pushToast(copy.noClips, 'warning');
       return;
     }
 
@@ -412,11 +399,11 @@ export const StoryboardView: React.FC = () => {
   };
 
   const renderAudioSection = (compact: boolean) => (
-    <section className="otv-sb-section" aria-label={isZh ? '音频' : 'Audio'}>
+    <section className="otv-sb-section" aria-label={copy.audio}>
       <div className="otv-sb-section-head">
         <div className="otv-sb-section-left">
           <span className="otv-sb-section-title">
-            <span>{isZh ? '音频' : 'Audio'}</span>
+            <span>{copy.audio}</span>
             <span className="otv-sb-section-count">{totalAudio}</span>
           </span>
         </div>
@@ -425,7 +412,7 @@ export const StoryboardView: React.FC = () => {
           variant="ghost"
           size="xs"
           aria-expanded={audioExpanded}
-          aria-label={audioExpanded ? (isZh ? '收起音频' : 'Collapse audio') : isZh ? '展开音频' : 'Expand audio'}
+          aria-label={audioExpanded ? copy.collapseAudio : copy.expandAudio}
           icon={audioExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
           onClick={() => setAudioExpanded((v) => !v)}
         />
@@ -435,12 +422,8 @@ export const StoryboardView: React.FC = () => {
         audio.length === 0 ? (
           <div className="otv-sb-empty-section">
             {searchQuery.trim()
-              ? isZh
-                ? '没有匹配的音频'
-                : 'No matching audio'
-              : isZh
-                ? '暂无音频素材'
-                : 'No audio yet'}
+              ? copy.noMatchingAudio
+              : copy.noAudio}
           </div>
         ) : (
           <div className="otv-sb-audio-list">
@@ -474,9 +457,9 @@ export const StoryboardView: React.FC = () => {
                       variant="plain"
                       className="otv-sb-row-chat-btn"
                       onClick={() => handleQuoteItem(item)}
-                      title={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
+                      title={copy.quote}
                     >
-                      {isZh ? '对话' : 'Chat'}
+                      {copy.chat}
                     </Button>
                   )}
                 </div>
@@ -489,21 +472,21 @@ export const StoryboardView: React.FC = () => {
   );
 
   const renderImagesSection = (compact: boolean) => (
-    <section className="otv-sb-section" aria-label={isZh ? '图片' : 'Images'}>
+    <section className="otv-sb-section" aria-label={copy.images}>
       <div className="otv-sb-section-head">
         <div className="otv-sb-section-left">
           <span className="otv-sb-section-title">
-            <span>{isZh ? '图片' : 'Images'}</span>
+            <span>{copy.images}</span>
             <span className="otv-sb-section-count">{totalImages}</span>
           </span>
-          <div className="otv-sb-filter-pills" role="group" aria-label={isZh ? '图片筛选' : 'Image filters'}>
+          <div className="otv-sb-filter-pills" role="group" aria-label={copy.imageFilters}>
             {(
               [
-                { id: 'all', label: isZh ? '全部' : 'All' },
-                { id: 'character', label: isZh ? '角色' : 'Character' },
-                { id: 'scene', label: isZh ? '场景' : 'Scene' },
-                { id: 'item', label: isZh ? '物品' : 'Item' },
-                { id: 'other', label: isZh ? '其他' : 'Other' },
+                { id: 'all', label: copy.all },
+                { id: 'character', label: copy.character },
+                { id: 'scene', label: copy.scene },
+                { id: 'item', label: copy.item },
+                { id: 'other', label: copy.other },
               ] as const
             ).map((f) => (
               <Button
@@ -523,7 +506,7 @@ export const StoryboardView: React.FC = () => {
           variant="ghost"
           size="xs"
           aria-expanded={imagesExpanded}
-          aria-label={imagesExpanded ? (isZh ? '收起图片' : 'Collapse images') : isZh ? '展开图片' : 'Expand images'}
+          aria-label={imagesExpanded ? copy.collapseImages : copy.expandImages}
           icon={imagesExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
           onClick={() => setImagesExpanded((v) => !v)}
         />
@@ -533,12 +516,8 @@ export const StoryboardView: React.FC = () => {
         images.length === 0 ? (
           <div className="otv-sb-empty-section">
             {searchQuery.trim() || imageFilter !== 'all'
-              ? isZh
-                ? '没有符合条件的图片'
-                : 'No matching images'
-              : isZh
-                ? '暂无图片素材'
-                : 'No images yet'}
+              ? copy.noMatchingImages
+              : copy.noImages}
           </div>
         ) : (
           <div className={cn('otv-sb-image-grid', compact && 'compact')}>
@@ -584,7 +563,7 @@ export const StoryboardView: React.FC = () => {
                     className="otv-sb-card-chat-pill"
                     onClick={() => handleQuoteItem(item)}
                   >
-                    {isZh ? '对话' : 'Chat'}
+                    {copy.chat}
                   </Button>
                 </div>
               );
@@ -596,19 +575,19 @@ export const StoryboardView: React.FC = () => {
   );
 
   const renderVideosSection = (compact: boolean) => (
-    <section className="otv-sb-section" aria-label={isZh ? '视频' : 'Videos'}>
+    <section className="otv-sb-section" aria-label={copy.videos}>
       <div className="otv-sb-section-head">
         <div className="otv-sb-section-left">
           <span className="otv-sb-section-title">
-            <span>{isZh ? '视频' : 'Videos'}</span>
+            <span>{copy.videos}</span>
             <span className="otv-sb-section-count">{totalVideos}</span>
           </span>
-          <div className="otv-sb-filter-pills" role="group" aria-label={isZh ? '视频筛选' : 'Video filters'}>
+          <div className="otv-sb-filter-pills" role="group" aria-label={copy.videoFilters}>
             {(
               [
-                { id: 'all', label: isZh ? '全部' : 'All' },
-                { id: 'clip', label: isZh ? '视频片段' : 'Clips' },
-                { id: 'final', label: isZh ? '成片' : 'Final' },
+                { id: 'all', label: copy.all },
+                { id: 'clip', label: copy.clips },
+                { id: 'final', label: copy.final },
               ] as const
             ).map((f) => (
               <Button
@@ -628,7 +607,7 @@ export const StoryboardView: React.FC = () => {
           variant="ghost"
           size="xs"
           aria-expanded={videosExpanded}
-          aria-label={videosExpanded ? (isZh ? '收起视频' : 'Collapse videos') : isZh ? '展开视频' : 'Expand videos'}
+          aria-label={videosExpanded ? copy.collapseVideos : copy.expandVideos}
           icon={videosExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
           onClick={() => setVideosExpanded((v) => !v)}
         />
@@ -638,12 +617,8 @@ export const StoryboardView: React.FC = () => {
         videos.length === 0 ? (
           <div className="otv-sb-empty-section">
             {searchQuery.trim() || videoFilter !== 'all'
-              ? isZh
-                ? '没有符合条件的视频'
-                : 'No matching videos'
-              : isZh
-                ? '暂无视频片段'
-                : 'No videos yet'}
+              ? copy.noMatchingVideos
+              : copy.noVideos}
           </div>
         ) : (
           <div className={cn('otv-sb-video-grid', compact && 'compact')}>
@@ -678,7 +653,7 @@ export const StoryboardView: React.FC = () => {
                         <RiFilmLine size={20} className="otv-subtle" aria-hidden="true" />
                       )}
                       {item.videoCategory === 'final' && (
-                        <span className="otv-sb-media-pill-tl">{isZh ? '成片' : 'Final'}</span>
+                        <span className="otv-sb-media-pill-tl">{copy.final}</span>
                       )}
                       {durLabel && <span className="otv-sb-media-pill-tr">{durLabel}</span>}
                       {resLabel && !compact && <span className="otv-sb-media-pill-bl">{resLabel}</span>}
@@ -691,7 +666,7 @@ export const StoryboardView: React.FC = () => {
                     className="otv-sb-card-chat-pill"
                     onClick={() => handleQuoteItem(item)}
                   >
-                    {isZh ? '对话' : 'Chat'}
+                    {copy.chat}
                   </Button>
                 </div>
               );
@@ -754,16 +729,29 @@ export const StoryboardView: React.FC = () => {
   }, [selectedItem?.id, selectedTakes.length, selectedTakeIndex]);
 
   const backToCanvasButton = (
-    <Button
-      type="button"
-      variant="secondary"
-      size="sm"
-      className="otv-sb-back-pill gap-1"
-      icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
-      onClick={returnToCanvas}
-    >
-      <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
-    </Button>
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="otv-sb-back-pill gap-1"
+        icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
+        onClick={() => switchView('canvas')}
+      >
+        <span>{copy.backToCanvas}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="otv-sb-back-pill gap-1"
+        data-testid="storyboard-open-interactive-btn"
+        icon={<RiGitBranchLine size={13} aria-hidden="true" />}
+        onClick={() => switchView('interactive')}
+      >
+        <span>{copy.interactive}</span>
+      </Button>
+    </div>
   );
 
   return (
@@ -793,7 +781,7 @@ export const StoryboardView: React.FC = () => {
               icon={<RiArrowLeftLine size={14} aria-hidden="true" />}
               onClick={() => void navigate(adaptPath)}
             >
-              {isZh ? '返回改编' : 'Back to Adaptation'}
+              {copy.backToAdaptation}
             </Button>
           )}
           <IconButton
@@ -802,8 +790,8 @@ export const StoryboardView: React.FC = () => {
             size="xs"
             disabled={!canGoBack}
             onClick={goBack}
-            title={isZh ? '后退' : 'Back'}
-            aria-label={isZh ? '后退' : 'Back'}
+            title={copy.back}
+            aria-label={copy.back}
             icon={<RiArrowLeftSLine size={15} aria-hidden="true" />}
           />
           <IconButton
@@ -812,11 +800,11 @@ export const StoryboardView: React.FC = () => {
             size="xs"
             disabled={!canGoForward}
             onClick={goForward}
-            title={isZh ? '前进' : 'Forward'}
-            aria-label={isZh ? '前进' : 'Forward'}
+            title={copy.forward}
+            aria-label={copy.forward}
             icon={<RiArrowRightSLine size={15} aria-hidden="true" />}
           />
-          <h2 className="otv-sb-topbar-title">{isZh ? '项目素材' : 'Project Media'}</h2>
+          <h2 className="otv-sb-topbar-title">{copy.media}</h2>
         </div>
 
         <div className="otv-sb-topbar-right">
@@ -835,14 +823,14 @@ export const StoryboardView: React.FC = () => {
                     setSearchOpen(false);
                   }
                 }}
-                placeholder={isZh ? '搜索素材或节点…' : 'Search media or nodes…'}
-                aria-label={isZh ? '搜索项目素材' : 'Search project media'}
+                placeholder={copy.searchPlaceholder}
+                aria-label={copy.searchProjectMedia}
               />
               <IconButton
                 type="button"
                 variant="ghost"
                 size="xs"
-                aria-label={isZh ? '清除搜索' : 'Clear search'}
+                aria-label={copy.clearSearch}
                 icon={<RiCloseLine size={12} aria-hidden="true" />}
                 onClick={() => {
                   setSearchQuery('');
@@ -855,8 +843,8 @@ export const StoryboardView: React.FC = () => {
               type="button"
               variant="ghost"
               size="xs"
-              title={isZh ? '搜索素材' : 'Search media'}
-              aria-label={isZh ? '搜索素材' : 'Search media'}
+              title={copy.searchMedia}
+              aria-label={copy.searchMedia}
               icon={<RiSearchLine size={14} aria-hidden="true" />}
               onClick={() => {
                 setSearchOpen(true);
@@ -873,8 +861,8 @@ export const StoryboardView: React.FC = () => {
                   variant="ghost"
                   size="xs"
                   disabled={uploading || stitching}
-                  title={isZh ? '新建节点或上传素材' : 'Create node or upload'}
-                  aria-label={isZh ? '新建节点或上传素材' : 'Create node or upload'}
+                  title={copy.createOrUpload}
+                  aria-label={copy.createOrUpload}
                   icon={
                     uploading || stitching ? (
                       <RiLoader4Line size={15} className="otv-spin" aria-hidden="true" />
@@ -904,7 +892,7 @@ export const StoryboardView: React.FC = () => {
               >
                 <span className="otv-sb-menu-item-main">
                   <RiUpload2Line size={13} aria-hidden="true" />
-                  <span>{isZh ? '上传本地音视频/图片' : 'Upload local media'}</span>
+                  <span>{copy.upload}</span>
                 </span>
               </Button>
               <Divider hairline="subtle" className="my-1" />
@@ -916,7 +904,7 @@ export const StoryboardView: React.FC = () => {
               >
                 <span className="otv-sb-menu-item-main">
                   <RiImageLine size={13} aria-hidden="true" />
-                  <span>{isZh ? '新建图片节点' : 'New Image Node'}</span>
+                  <span>{copy.newImageNode}</span>
                 </span>
               </Button>
               <Button
@@ -927,7 +915,7 @@ export const StoryboardView: React.FC = () => {
               >
                 <span className="otv-sb-menu-item-main">
                   <RiVidiconLine size={13} aria-hidden="true" />
-                  <span>{isZh ? '新建视频节点' : 'New Video Node'}</span>
+                  <span>{copy.newVideoNode}</span>
                 </span>
               </Button>
               <Button
@@ -938,7 +926,7 @@ export const StoryboardView: React.FC = () => {
               >
                 <span className="otv-sb-menu-item-main">
                   <RiMicLine size={13} aria-hidden="true" />
-                  <span>{isZh ? '新建音频节点' : 'New Audio Node'}</span>
+                  <span>{copy.newAudioNode}</span>
                 </span>
               </Button>
               <Divider hairline="subtle" className="my-1" />
@@ -955,7 +943,7 @@ export const StoryboardView: React.FC = () => {
               >
                 <span className="otv-sb-menu-item-main">
                   <RiMovie2Line size={13} aria-hidden="true" />
-                  <span>{isZh ? '一键合成' : 'Stitch Final MP4'}</span>
+                  <span>{copy.stitch}</span>
                 </span>
               </Button>
             </PopoverContent>
@@ -968,8 +956,8 @@ export const StoryboardView: React.FC = () => {
                   type="button"
                   variant="ghost"
                   size="xs"
-                  title={isZh ? '排序方式' : 'Sort media'}
-                  aria-label={isZh ? '排序方式' : 'Sort media'}
+                  title={copy.sort}
+                  aria-label={copy.sort}
                   icon={<RiArrowUpDownLine size={14} aria-hidden="true" />}
                 />
               }
@@ -984,9 +972,9 @@ export const StoryboardView: React.FC = () => {
             >
               {(
                 [
-                  { id: 'order', label: isZh ? '画布默认顺序' : 'Canvas Order' },
-                  { id: 'newest', label: isZh ? '最新生成优先' : 'Newest First' },
-                  { id: 'name', label: isZh ? '按名称排序' : 'By Name' },
+                  { id: 'order', label: copy.canvasOrder },
+                  { id: 'newest', label: copy.newest },
+                  { id: 'name', label: copy.byName },
                 ] as const
               ).map((opt) => (
                 <Button
@@ -1043,7 +1031,7 @@ export const StoryboardView: React.FC = () => {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') e.currentTarget.blur();
                     }}
-                    aria-label={isZh ? '节点名称' : 'Node title'}
+                    aria-label={copy.nodeTitle}
                   />
                 ) : (
                   <span className="otv-sb-detail-title-text" title={selectedItem.title}>{selectedItem.title}</span>
@@ -1059,7 +1047,7 @@ export const StoryboardView: React.FC = () => {
                       ref={takesRowRef}
                       className="otv-sb-takes-row"
                       role="group"
-                      aria-label={isZh ? '生成版本' : 'Takes'}
+                      aria-label={copy.takes}
                       onScroll={updateTakesOverflow}
                     >
                       {selectedTakes.map((tk, idx) => (
@@ -1084,8 +1072,8 @@ export const StoryboardView: React.FC = () => {
                   type="button"
                   variant="ghost"
                   size="xs"
-                  title={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
-                  aria-label={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
+                  title={copy.quote}
+                  aria-label={copy.quote}
                   icon={<RiChatNewLine size={15} aria-hidden="true" />}
                   onClick={() => handleQuoteItem(selectedItem)}
                 />
@@ -1095,8 +1083,8 @@ export const StoryboardView: React.FC = () => {
                     type="button"
                     variant="ghost"
                     size="xs"
-                    title={isZh ? '放大预览' : 'Expand preview'}
-                    aria-label={isZh ? '放大预览' : 'Expand preview'}
+                    title={copy.expandPreview}
+                    aria-label={copy.expandPreview}
                     icon={<RiZoomInLine size={14} aria-hidden="true" />}
                     onClick={() =>
                       openMediaLightbox({
@@ -1115,8 +1103,8 @@ export const StoryboardView: React.FC = () => {
                     download={selectedItem.asset?.name ?? selectedItem.title}
                     data-odui-component="button"
                     className={buttonClasses('ghost', buttonSizes.xs)}
-                    title={isZh ? '下载素材' : 'Download'}
-                    aria-label={isZh ? '下载素材' : 'Download'}
+                    title={copy.download}
+                    aria-label={copy.download}
                   >
                     <RiDownload2Line size={14} aria-hidden="true" />
                   </a>
@@ -1129,8 +1117,8 @@ export const StoryboardView: React.FC = () => {
                         type="button"
                         variant="ghost"
                         size="xs"
-                        title={isZh ? '更多操作' : 'More actions'}
-                        aria-label={isZh ? '更多操作' : 'More actions'}
+                        title={copy.moreActions}
+                        aria-label={copy.moreActions}
                         icon={<RiMoreLine size={15} aria-hidden="true" />}
                       />
                     }
@@ -1156,7 +1144,7 @@ export const StoryboardView: React.FC = () => {
                         >
                           <span className="otv-sb-menu-item-main">
                             <RiCrosshair2Line size={13} aria-hidden="true" />
-                            <span>{isZh ? '在画布中定位节点' : 'Locate on Canvas'}</span>
+                            <span>{copy.locate}</span>
                           </span>
                         </Button>
                         <Button
@@ -1174,7 +1162,7 @@ export const StoryboardView: React.FC = () => {
                         >
                           <span className="otv-sb-menu-item-main">
                             <DuplicateIcon size={13} aria-hidden="true" />
-                            <span>{isZh ? '复制节点' : 'Duplicate Node'}</span>
+                            <span>{copy.duplicate}</span>
                           </span>
                         </Button>
                         <Button
@@ -1192,7 +1180,7 @@ export const StoryboardView: React.FC = () => {
                         >
                           <span className="otv-sb-menu-item-main">
                             <RiGitBranchLine size={13} aria-hidden="true" />
-                            <span>{isZh ? 'A/B 分支对比' : 'Branch A/B'}</span>
+                            <span>{copy.compare}</span>
                           </span>
                         </Button>
                         <Divider hairline="subtle" className="my-1" />
@@ -1204,7 +1192,7 @@ export const StoryboardView: React.FC = () => {
                         >
                           <span className="otv-sb-menu-item-main">
                             <RiDeleteBinLine size={13} aria-hidden="true" />
-                            <span>{isZh ? '删除节点' : 'Delete Node'}</span>
+                            <span>{copy.deleteNode}</span>
                           </span>
                         </Button>
                       </>
@@ -1221,7 +1209,7 @@ export const StoryboardView: React.FC = () => {
                         >
                           <span className="otv-sb-menu-item-main">
                             <RiSparkling2Line size={13} aria-hidden="true" />
-                            <span>{isZh ? '转为可编辑节点' : 'Convert to Node'}</span>
+                            <span>{copy.convert}</span>
                           </span>
                         </Button>
                         <Divider hairline="subtle" className="my-1" />
@@ -1233,7 +1221,7 @@ export const StoryboardView: React.FC = () => {
                         >
                           <span className="otv-sb-menu-item-main">
                             <RiDeleteBinLine size={13} aria-hidden="true" />
-                            <span>{isZh ? '删除本地素材' : 'Delete Asset'}</span>
+                            <span>{copy.deleteAsset}</span>
                           </span>
                         </Button>
                       </>
@@ -1245,8 +1233,8 @@ export const StoryboardView: React.FC = () => {
                   type="button"
                   variant="ghost"
                   size="xs"
-                  title={isZh ? '关闭预览' : 'Close preview'}
-                  aria-label={isZh ? '关闭预览' : 'Close preview'}
+                  title={copy.closePreview}
+                  aria-label={copy.closePreview}
                   icon={<RiCloseLine size={15} aria-hidden="true" />}
                   onClick={closeDetail}
                 />
@@ -1269,7 +1257,7 @@ export const StoryboardView: React.FC = () => {
                   <div className="otv-sb-visual-stage">
                     {selectedItem.kind === 'video' ? (
                       selectedUrl ? (
-                        <InlineVideo src={selectedUrl} label={isZh ? '播放' : 'Play'} className="otv-sb-visual-video" />
+                        <InlineVideo src={selectedUrl} label={copy.play} className="otv-sb-visual-video" />
                       ) : (
                         <div className="otv-sb-visual-empty">
                           {selectedIsQueued ? (
@@ -1283,12 +1271,8 @@ export const StoryboardView: React.FC = () => {
                             {selectedIsQueued
                               ? qCopy.videoQueued
                               : selectedIsBusy
-                                ? isZh
-                                  ? '正在生成视频片段…'
-                                  : 'Generating video clip…'
-                                : isZh
-                                  ? '暂无视频画面，可在下方输入提示词或参考素材后生成'
-                                  : 'No video output yet — configure prompt below and click Generate'}
+                                ? copy.generatingVideo
+                                : copy.emptyVideo}
                           </span>
                         </div>
                       )
@@ -1319,12 +1303,8 @@ export const StoryboardView: React.FC = () => {
                           {selectedIsQueued
                             ? qCopy.imageQueued
                             : selectedIsBusy
-                              ? isZh
-                                ? '正在生成图片…'
-                                : 'Generating image…'
-                              : isZh
-                                ? '暂无图片画面，可在下方输入提示词后生成'
-                                : 'No image output yet — enter a prompt below and click Generate'}
+                              ? copy.generatingImage
+                              : copy.emptyImage}
                         </span>
                       </div>
                     )}
@@ -1339,7 +1319,7 @@ export const StoryboardView: React.FC = () => {
                         ) : (
                           <>
                             <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
-                            <span>{isZh ? '生成中…' : 'Generating…'}</span>
+                            <span>{copy.generating}</span>
                           </>
                         )}
                       </div>
@@ -1350,7 +1330,7 @@ export const StoryboardView: React.FC = () => {
 
               {selectedItem.node?.data.status === 'error' && selectedItem.node.data.errorMessage && (
                 <div className="otv-sb-status-banner" role="alert">
-                  {formatUserError(selectedItem.node.data.errorMessage, isZh ? 'zh-CN' : 'en-US', {
+                  {formatUserError(selectedItem.node.data.errorMessage, errorLocale, {
                     errorCode: selectedItem.node.data.errorCode,
                     context: 'node',
                   })}
@@ -1364,12 +1344,10 @@ export const StoryboardView: React.FC = () => {
                   <div className="otv-sb-asset-convert-card">
                     <div className="otv-sb-asset-convert-copy">
                       <span className="otv-sb-asset-convert-title">
-                        {isZh ? '将该本地素材加入画布以继续编辑生成' : 'Add to Canvas to Edit & Regenerate'}
+                        {copy.addToCanvas}
                       </span>
                       <span className="otv-sb-asset-convert-desc">
-                        {isZh
-                          ? '转为画布节点后，可直接修改提示词、更换模型参数并保留历史版本。'
-                          : 'Convert this file into an editable node to tweak prompts, models, and keep takes.'}
+                        {copy.convertHint}
                       </span>
                     </div>
                     <div className="otv-sb-asset-convert-actions">
@@ -1381,7 +1359,7 @@ export const StoryboardView: React.FC = () => {
                           icon={<RiVidiconLine size={13} aria-hidden="true" />}
                           onClick={() => handleConvertAssetToNode(selectedItem, true)}
                         >
-                          <span>{isZh ? '作为首帧新建视频节点' : 'Use as Video First Frame'}</span>
+                          <span>{copy.firstFrame}</span>
                         </Button>
                       )}
                       <Button
@@ -1391,7 +1369,7 @@ export const StoryboardView: React.FC = () => {
                         icon={<RiSparkling2Line size={13} aria-hidden="true" />}
                         onClick={() => handleConvertAssetToNode(selectedItem, false)}
                       >
-                        <span>{isZh ? '转为可编辑节点并继续生成' : 'Convert to Editable Node'}</span>
+                        <span>{copy.convertEditable}</span>
                       </Button>
                     </div>
                   </div>

@@ -1,6 +1,6 @@
 ---
 name: game-pv-trailer-builder
-description: Combine real gameplay captures with AI cinematic cutaways, character title cards, hype narration, SFX, and epic BGM into a 16:9 or 9:16 game PV trailer DAG on OpenDesign TV with confirmation before spending credits.
+description: Combine real gameplay captures with AI cinematic cutaways, character title cards, hype narration, SFX, and epic BGM into a 16:9 or 9:16 game PV trailer DAG on OpenTV with confirmation before spending credits.
 ---
 
 # Game Gameplay & Concept PV Trailer Builder (游戏实机联动 PV 预告片)

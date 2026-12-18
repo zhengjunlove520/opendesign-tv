@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractFirstUrl, validateVideo } from '../web/src/components/remake/adapt-input.ts';
+import { clearSourceDraft, sourceDraftStore } from '../web/src/components/remake/source-draft.ts';
+import { localPreferences } from '../web/src/store/preferences.ts';
 import { zh } from '../web/src/i18n/zh.ts';
 import { en } from '../web/src/i18n/en.ts';
 
@@ -30,4 +32,41 @@ test('both studio locales offer the same fields and interpolation parameters', (
   for (const key of Object.keys(source) as Array<keyof typeof source>) {
     assert.deepEqual(placeholders({ text: translation[key] }), placeholders({ text: source[key] }), key);
   }
+});
+
+test('source drafts share the home storage adapter but stay separate by workspace and source', () => {
+  const values = new Map<string, string>();
+  const preferences = () => localPreferences({
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => { values.set(key, value); },
+    removeItem: key => { values.delete(key); },
+  });
+  const storage = preferences();
+  storage.set('homeDraft.one', 'home prompt');
+  const draft = sourceDraftStore(storage, 'one', true);
+  draft.setState({ sourceTab: 'story', storyTitle: 'Title', storyText: '  first\n', videoUrl: 'share text' });
+  const submitted = draft.getState();
+  draft.setState({ storyText: 'second', sourceTab: 'link' });
+  clearSourceDraft(draft, submitted);
+  assert.equal(draft.getState().storyText, 'second');
+  clearSourceDraft(draft, draft.getState());
+  assert.equal(draft.getState().videoUrl, '');
+  assert.equal(sourceDraftStore(preferences(), 'one', true).getState().storyText, 'second');
+  assert.equal(sourceDraftStore(storage, 'two', true).getState().storyText, '');
+  assert.equal(storage.get('homeDraft.one'), 'home prompt');
+});
+
+test('source drafts survive navigation when browser storage is damaged or unavailable', () => {
+  const storage = {
+    get: () => '{',
+    set() { throw new Error('quota exceeded'); },
+  };
+  const draft = sourceDraftStore(storage, 'local', true);
+  assert.equal(draft.getState().sourceTab, 'link');
+  draft.setState({ sourceTab: 'story', storyTitle: 'Only title' });
+  const reopened = sourceDraftStore(storage, 'local', true);
+  assert.equal(reopened.getState().storyTitle, 'Only title');
+  clearSourceDraft(reopened, reopened.getState());
+  assert.equal(reopened.getState().storyTitle, '');
+  assert.equal(reopened.getState().sourceTab, 'story');
 });

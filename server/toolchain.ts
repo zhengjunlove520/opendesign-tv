@@ -1,4 +1,4 @@
-import { localPath } from './executables.ts';
+import { localPath, toolPath } from './executables.ts';
 import { readdir } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
 import os from 'node:os';
@@ -71,7 +71,7 @@ export async function asyncToolchainDirs(env: NodeJS.ProcessEnv, platform: NodeJ
 
 export function searchDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home?: string) {
   const p = platform === 'win32' ? path.win32 : path.posix;
-  const dirs = (env.PATH ?? env.Path ?? '').split(p.delimiter)
+  const dirs = toolPath(env).split(p.delimiter)
     .map(dir => localPath(dir, platform))
     .filter((dir): dir is string => !!dir);
   return [...new Set([...dirs, ...toolchainDirs(env, platform, home)])];

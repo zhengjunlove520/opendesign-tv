@@ -1,4 +1,4 @@
-OpenDesign TV runs FFmpeg and ffprobe as separate, replaceable programs.
+OpenTV runs FFmpeg and ffprobe as separate, replaceable programs.
 FFmpeg 8.1.4 is licensed under LGPL 2.1 or later (COPYING.LGPLv2.1).
 The tools include Cisco OpenH264 2.7.0 (BSD 2-Clause) and zlib 1.4
 (zlib license). See the accompanying license files. No libx264.
@@ -7,7 +7,7 @@ SOURCES.txt lists upstream URLs and SHA-256 hashes. The sources directory
 includes the original FFmpeg and zlib archives and the OpenH264 build
 sources without the res test vectors.
 
-On 2026-12-15, OpenDesign TV (then OpenTV) modified libswscale/x86/swscale_template.c in
+On 2026-12-15, OpenTV modified libswscale/x86/swscale_template.c in
 FFmpeg 8.1.4 for x86-64 by backporting the MMX vertical filter guard from
 https://github.com/FFmpeg/FFmpeg/commit/62285be0096319310d7012bbab1739db79926c4d
 Run the patch step in sources/media.sh before configuring FFmpeg on x86-64.

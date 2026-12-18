@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
-import { createDesktopArchive, gpuSnapshot, incidentId, sidecarArchive } from '../desktop/src/diagnostics.ts';
+import { createDesktopArchive } from '../desktop/src/diagnostic-archive.ts';
+import { gpuSnapshot } from '../desktop/src/gpu-snapshot.ts';
+import { incidentId } from '../desktop/src/diagnostics.ts';
+import { sidecarArchive } from '../desktop/src/sidecar-network.ts';
+import { createSessionHealth } from '../desktop/src/sessionHealth.ts';
 import { DesktopLogger, logFiles, redactDesktopText } from '../desktop/src/logger.ts';
 import { faultSummary, validatedFault } from '../shared/desktop-fault.ts';
 
@@ -18,8 +22,9 @@ function fixture(t: TestContext) {
 
 test('all streams retain the previous launch and bound noisy output without persisting user content', t => {
   const dir = fixture(t);
-  const first = new DesktopLogger(dir);
+  const first = new DesktopLogger(dir, 'info', 80);
   for (const stream of ['main', 'updater', 'renderer', 'sidecar'] as const) {
+    first.log(stream, 'info', 'before_rotation');
     first.log(stream, 'info', 'old');
   }
   const log = new DesktopLogger(dir, 'info', 170);
@@ -134,4 +139,189 @@ test('a candidate session closes against its original prerelease version', async
   sessionHealth(dir, 'opendesign-tv-desktop@0.1.3', 'candidate-prod', item => events.push(item)).start(() => false);
   assert.equal(events.length, 2);
   assert.partialDeepStrictEqual(events[0], { status: 'exited', attrs: { release } });
+});
+
+test('release health reports the saved session duration in seconds, including after upgrade', async t => {
+  const { sessionHealth } = await import('../desktop/src/sentry-session.ts');
+  const dir = fixture(t);
+  const release = 'opendesign-tv-desktop@0.1.3-test.3';
+  const file = join(dir, 'session.json');
+  for (const [end, duration] of [[1250, 1.25], [-100, 0]]) {
+    writeFileSync(file, JSON.stringify({
+      sid: '00000000-0000-4000-8000-000000000000', started: new Date(1000), end: new Date(1000 + end),
+      release, channel: 'candidate-prod',
+    }));
+    const events: object[] = [];
+    sessionHealth(dir, release, 'candidate-prod', event => events.push(event)).start(() => false);
+    assert.partialDeepStrictEqual(events[0], { status: 'exited', duration });
+  }
+});
+
+test('stable update targets still reject candidate and arbitrary labels', async () => {
+  const { releaseVersion } = await import('../desktop/src/desktopTracking.ts');
+  for (const suffix of ['test', 'test.1234567', 'test.1+private', 'private.1', 'test.1/secret']) {
+    assert.equal(releaseVersion('0.1.3-' + suffix), undefined);
+  }
+});
+
+test('attributes test channel launches and completed sessions without accepting arbitrary labels', async t => {
+  const { desktopVersion } = await import('../desktop/src/desktopTracking.ts');
+  for (const digits of ['1', '1234567', '123456789']) {
+    assert.equal(desktopVersion('v0.1.3-test.' + digits), '0.1.3-test.' + digits);
+  }
+  for (const suffix of ['test', 'test.', 'test.1234567890', 'test.1+private', 'private.1', 'test.1/secret']) {
+    assert.equal(desktopVersion('0.1.3-' + suffix), undefined);
+  }
+  const dir = fixture(t);
+  const events: unknown[] = [];
+  const tracker = {
+    isActive: () => true, flush: async () => null,
+    capture: (name: string, props?: Record<string, unknown>) => events.push([name, props?.current_version, props?.status]),
+  };
+  const session = createSessionHealth(tracker, dir, 'v0.1.3-test.3', 'candidate');
+  session.loaded();
+  session.windowRevealed();
+  session.end();
+  const next = createSessionHealth(tracker, dir, '0.1.4-test.1', 'candidate');
+  await next.recovered;
+  next.end();
+  assert.deepEqual(events, [
+    ['desktop_launch_finished', '0.1.3-test.3', undefined],
+    ['desktop_session_ended', '0.1.3-test.3', 'exited'],
+  ]);
+});
+
+test('Sentry events include bounded OS and active GPU fields without machine or user identity', async t => {
+  const { createReporter } = await import('../desktop/src/sentry.ts');
+  const events: string[] = [];
+  let gpu: ReturnType<typeof gpuSnapshot> | undefined;
+  const reporter = createReporter({
+    dir: fixture(t), version: '0.1.4', channel: 'stable', ids: {}, dsn: 'https://public@example.invalid/1',
+    allowed: () => true, hasDump: () => false, gpu: () => gpu,
+    transport: async (_, init) => {
+      events.push(String(init?.body));
+      return new Response(null, { status: 200 });
+    },
+  });
+  const capture = () => reporter.capture('gpu', 'crashed', { name: 'Error', locations: [] }, 'ABCD-EFGH', true);
+  capture();
+  gpu = gpuSnapshot({ private: 'private' }, { gpuDevice: [
+    { active: false, vendorId: 1, deviceId: 2 }, { active: true, vendorId: 4318, deviceId: 123, driverVersion: '32.1', name: 'private' },
+  ] });
+  capture();
+  gpu = gpuSnapshot({}, { gpuDevice: [{ active: true, vendorId: -1, deviceId: Infinity, driverVersion: 'private' }] });
+  capture();
+  await reporter.flush();
+  const payloads = events.map(body => JSON.parse(body.split('\n')[2])).filter(event => event.event_id);
+  assert.equal(payloads.length, 3);
+  for (const event of payloads) {
+    assert.equal(event.user, undefined);
+    assert.match(event.contexts.os.name, /^(Linux|macOS|Windows)$/);
+    assert.match(event.contexts.os.version, /^\d+(?:\.\d+)*$/);
+    assert.doesNotMatch(JSON.stringify(event), /private/);
+  }
+  assert.equal(payloads[0].contexts.gpu, undefined);
+  assert.deepEqual(payloads[1].contexts.gpu, { vendor_id: '4318', id: '123', driver_version: '32.1' });
+  assert.equal(payloads[2].contexts.gpu, undefined);
+});
+
+test('recovery never borrows the new incident or forwards untrusted duration and identity fields', async t => {
+  const dir = fixture(t);
+  const file = join(dir, 'desktop-session.json');
+  const events: Record<string, unknown>[] = [];
+  const tracker = {
+    isActive: () => true, flush: async () => null,
+    capture: (_: string, props?: Record<string, unknown>) => { if (props) events.push(props); },
+  };
+  for (const extra of [{}, { incidentId: 'private', durationMs: -1, process_role: 'secret' },
+    { incidentId: ['ABCD-EFGH'], durationMs: 'private' }]) {
+    writeFileSync(file, JSON.stringify({
+      sessionId: '00000000-0000-4000-8000-000000000000', startedAt: 1, current_version: '0.1.3',
+      release_channel: 'stable', arch: 'x64', state: 'exited', ...extra,
+    }));
+    const session = createSessionHealth(tracker, dir, '0.1.4', 'stable', { elapsed: () => 0, incidentId: 'ABCD-EFGH' });
+    await session.recovered;
+    session.end();
+  }
+  assert.equal(events.length, 3);
+  for (const event of events) {
+    assert.equal(event.status, 'exited');
+    assert.equal(event.process_role, 'main');
+    assert.equal(event.session_duration_ms, null);
+    assert.equal(event.incident_id, undefined);
+  }
+});
+
+test('unclean exit after a recovered renderer crash uses the last observed crash duration', async t => {
+  const dir = fixture(t);
+  let elapsed = 10;
+  const events: Record<string, unknown>[] = [];
+  const tracker = {
+    isActive: () => true, flush: async () => null,
+    capture: (event: string, props?: Record<string, unknown>) => {
+      if (event === 'desktop_session_ended' && props) events.push(props);
+    },
+  };
+  const launch = () => createSessionHealth(tracker, dir, '0.1.4', 'stable', { elapsed: () => elapsed });
+  const session = launch();
+  session.windowRevealed();
+  session.loaded();
+  session.rendererGone('crashed');
+  elapsed = 750;
+  session.rendererGone('oom');
+  elapsed = 900;
+  session.rendererGone('killed');
+  await launch().recovered;
+  assert.equal(events.length, 1);
+  assert.partialDeepStrictEqual(events[0], { status: 'crashed', process_role: 'renderer', session_duration_ms: 750 });
+});
+
+test('revocation while loading session recovery discards both sessions even after re-enabling', async t => {
+  const dir = fixture(t);
+  let enabled = true;
+  const events: string[] = [];
+  const tracker = {
+    isActive: () => enabled, flush: async () => null,
+    capture: (event: string) => events.push(event),
+  };
+  const launch = () => createSessionHealth(tracker, dir, '0.1.4', 'stable');
+  const first = launch();
+  first.windowRevealed();
+  first.loaded();
+  first.end();
+  const next = launch();
+  enabled = false;
+  next.electronReady();
+  enabled = true;
+  await next.recovered;
+  assert.deepEqual(events, ['desktop_launch_finished']);
+  assert.equal(existsSync(join(dir, 'desktop-session.json')), false);
+});
+
+test('structured output correlates streams and retains bounded phases and HTTP statuses only', t => {
+  const dir = fixture(t);
+  const log = new DesktopLogger(dir, 'debug', undefined, 'ABCD-EFGH');
+  log.log('main', 'info', 'launch');
+  log.updater.error('Cannot download differentially: HTTP 502 https://private/download?secret=private');
+  log.updater.error('Cannot download differentially: HTTP 503 Bearer private');
+  log.output('sidecar', 'warn', 'request failed status=504 ETIMEDOUT C:\\Users\\private 中文\\file');
+  log.output('sidecar', 'warn', 'status=9999 access_token=private');
+  const read = (stream: string) => readFileSync(join(dir, stream + '.log'), 'utf8');
+  assert.match(read('main'), /info main ABCD-EFGH launch/);
+  assert.match(read('updater'), /error updater ABCD-EFGH output .*"phase":"full_fallback".*"status":502/);
+  assert.match(read('updater'), /"status":503/);
+  assert.match(read('sidecar'), /warn sidecar ABCD-EFGH output .*"code":"ETIMEDOUT".*"status":504/);
+  assert.doesNotMatch(read('sidecar') + read('updater'), /private|999|Bearer|Users/);
+});
+
+test('rotation renames full logs without replacing the previous launch', t => {
+  const dir = fixture(t);
+  const first = new DesktopLogger(dir);
+  first.log('main', 'warn', 'prior_launch');
+  const log = new DesktopLogger(dir, 'info', 80);
+  log.log('main', 'info', 'before_rotation');
+  log.log('main', 'info', 'after_rotation');
+  assert.match(readFileSync(join(dir, 'main.1.log'), 'utf8'), /before_rotation/);
+  assert.match(readFileSync(join(dir, 'main.previous.log'), 'utf8'), /prior_launch/);
+  assert.match(readFileSync(join(dir, 'main.log'), 'utf8'), /after_rotation/);
 });

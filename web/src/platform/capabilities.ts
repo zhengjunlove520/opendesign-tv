@@ -24,7 +24,7 @@ export interface Capabilities {
     openUpgrade(params: Upgrade['params']): Result<Upgrade['result']>;
   };
   models?: Events<ModelsV1['events']> & {
-    listModels(params?: ModelsV1['methods']['listModels']['params']): Result<Catalog>;
+    listModels(params?: ModelsV1['methods']['listModels']['params'], manual?: true | string): Result<Catalog>;
   };
   // Product actions, not session@1 RPCs. A host may own either action and
   // deliver the new account asynchronously via accountChanged.
@@ -40,7 +40,7 @@ interface StandaloneApi {
   startAccountLogin(attribution?: Attribution): Promise<AccountStatus>;
   selectAccountWorkspace?(workspaceId: string): Promise<AccountStatus>;
   logoutAccount(): Promise<AccountStatus>;
-  listModelsWithWarnings?(opts: { modality?: ModelModality; refresh?: boolean }): Promise<{ models: ModelDescriptor[]; warnings: import('../../../shared/types.ts').ModelCatalogWarning[] }>;
+  listModelsWithWarnings?(opts: { modality?: ModelModality; refresh?: boolean; manual?: true | string }): Promise<{ models: ModelDescriptor[]; warnings: import('../../../shared/types.ts').ModelCatalogWarning[] }>;
   listModels(opts: { modality?: ModelModality; refresh?: boolean }): Promise<ModelDescriptor[]>;
 }
 
@@ -99,11 +99,11 @@ export function createStandaloneCapabilities(
       }),
     },
     models: {
-      listModels: ({ kind, refresh } = {}) => localResult<Catalog>(async () => {
+      listModels: ({ kind, refresh } = {}, manual) => localResult<Catalog>(async () => {
         if (kind !== undefined && !isModality(kind)) return { status: 'empty', models: [], defaults: {} };
         const opts = { modality: kind, refresh };
         const { models: list, warnings } = api.listModelsWithWarnings
-          ? await api.listModelsWithWarnings(opts) : { models: await api.listModels(opts), warnings: [] };
+          ? await api.listModelsWithWarnings({ ...opts, manual }) : { models: await api.listModels(opts), warnings: [] };
         return {
           status: list.length ? 'ready' : 'empty',
           gateway: 'custom', warnings,

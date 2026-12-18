@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { agentInvocation, clearAgentDiscoveryCache, discoverLocalAgents, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
+import { agentInvocation, clearAgentDiscoveryCache, discoverLocalAgents, inspectLocalAgent, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { getProviderService, ProviderService } from '../../server/providers/store.ts';
@@ -168,20 +168,22 @@ if (args[0] === 'acp') {
   await assert.rejects(send(model), /authentication failed/);
 });
 
-test('launch fixture keeps HOME available until background discovery finishes', {
+test('launch fixture keeps HOME available until on-demand inspection finishes without spawning on passive discovery', {
   skip: process.platform === 'win32',
 }, async t => {
   const output = await mkdtemp(path.join(tmpdir(), 'opentv-probe-'));
   t.after(() => rm(output, { recursive: true, force: true }));
   const marker = path.join(output, 'probed');
   let home = '';
-  await t.test('start discovery and immediately tear down', async child => {
+  await t.test('passive discovery does not spawn agy; explicit inspect waits for HOME cleanup', async child => {
     await fixture(child, 'agy', `
 if (args.includes('--help')) require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.HOME);
 `);
     home = process.env.HOME!;
-    // The fast snapshot returns before the background probe runs agy --help.
     await discoverLocalAgents();
+    await assert.rejects(stat(marker), { code: 'ENOENT' });
+    // Start explicit single-agent inspection without awaiting; child teardown waits via waitForAgentDiscoveryIdle().
+    void inspectLocalAgent('agy');
   });
   assert.equal(await readFile(marker, 'utf8'), home);
   await assert.rejects(stat(home), { code: 'ENOENT' });

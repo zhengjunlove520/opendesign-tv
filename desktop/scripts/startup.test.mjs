@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
-import { EventEmitter, getEventListeners } from 'node:events';
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { execFile } from 'node:child_process';
+import { createServer as createHttpsServer } from 'node:https';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { localCertificates, tunnelProxy } from '../../tests/fixtures/byok-tls.ts';
+import { EventEmitter, getEventListeners, once } from 'node:events';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createServer } from '../../tests/fixtures/server.ts';
 import { cacheDirectory, pruneOldCaches } from '../src/compile-cache.ts';
 import { isFuseMount } from '../src/prewarm.ts';
-import { readSidecarRss, waitForSidecar } from '../src/sidecar-ipc.ts';
+import { startMemorySampler } from '../src/memory-sampler.ts';
+import { readSidecarRss } from '../src/sidecar-network.ts';
+import { waitForSidecar } from '../src/sidecar-ipc.ts';
 import { createDesktopUpdates } from '../src/updates.ts';
 import { checkBudgets } from './budgets.cjs';
 import { checkSidecarBudget } from './sidecar-budget.mjs';
@@ -63,6 +71,107 @@ test('reads only a numeric sidecar RSS response and releases the listener', asyn
   assert.equal(await readSidecarRss(null), undefined);
 });
 
+function memoryClock(t, draw) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const random = t.mock.method(Math, 'random', () => draw);
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  return { tick, random };
+}
+
+test('memory sampling draws once at startup and skips the chunk and RSS for the other 95%', async t => {
+  const { tick, random } = memoryClock(t, 0.05);
+  const load = t.mock.fn(() => import('../src/memory-sample.ts'));
+  const read = t.mock.fn(async () => 123);
+  const capture = t.mock.fn();
+  const stop = startMemorySampler({ isActive: () => true, capture }, () => [], read, load);
+  t.after(stop);
+  assert.equal(random.mock.callCount(), 1);
+  random.mock.mockImplementation(() => 0);
+  await tick(30_000);
+  await tick(60_000);
+  assert.equal(load.mock.callCount(), 0);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(capture.mock.callCount(), 0);
+  assert.equal(random.mock.callCount(), 1);
+});
+
+test('memory sampling keeps the 5% draw and spaces reports by a minute even after slow RSS', async t => {
+  const chunk = await import('../src/memory-sample.ts');
+  const { tick, random } = memoryClock(t, 0.04999);
+  const pending = Promise.withResolvers();
+  const read = t.mock.fn(() => pending.promise);
+  const capture = t.mock.fn();
+  const stop = startMemorySampler({ isActive: () => true, capture }, () => [], read, async () => chunk);
+  t.after(stop);
+  assert.equal(random.mock.callCount(), 1);
+  random.mock.mockImplementation(() => 0.99);
+  await tick(30_000);
+  assert.equal(read.mock.callCount(), 1);
+  await tick(59_000);
+  pending.resolve(123);
+  await tick(0);
+  assert.equal(capture.mock.callCount(), 1);
+  await tick(59_999);
+  assert.equal(capture.mock.callCount(), 1);
+  await tick(1);
+  assert.equal(capture.mock.callCount(), 2);
+  assert.equal(random.mock.callCount(), 1);
+});
+
+test('memory sampling skips disabled telemetry and discards RSS on consent withdrawal', async t => {
+  const chunk = await import('../src/memory-sample.ts');
+  const { tick } = memoryClock(t, 0);
+  let active = false;
+  const pending = Promise.withResolvers();
+  const load = t.mock.fn(async () => chunk);
+  const read = t.mock.fn(() => pending.promise);
+  const capture = t.mock.fn();
+  const stop = startMemorySampler({ isActive: () => active, capture }, () => [], read, load);
+  t.after(stop);
+  await tick(30_000);
+  assert.equal(load.mock.callCount(), 0);
+  active = true;
+  await tick(60_000);
+  assert.equal(read.mock.callCount(), 1);
+  active = false;
+  pending.resolve(123);
+  await tick(0);
+  await tick(60_000);
+  assert.equal(load.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(capture.mock.callCount(), 0);
+});
+
+test('memory sampling loads on demand, retries a failed import and cancels a pending sample', async t => {
+  const { tick } = memoryClock(t, 0);
+  let active = false, loads = 0, requests = 0, captures = 0;
+  const tracker = { isActive: () => active, capture() { captures++; } };
+  const pending = Promise.withResolvers();
+  const stop = startMemorySampler(tracker, () => [], async () => ++requests, async () => {
+    if (++loads === 1) throw new Error('missing memory chunk');
+    if (loads === 2) await pending.promise;
+    return import('../src/memory-sample.ts');
+  });
+  await tick(30_000);
+  assert.equal(loads, 0);
+  active = true;
+  await tick(60_000);
+  assert.equal(loads, 1);
+  assert.equal(requests, 0);
+  await tick(60_000);
+  assert.equal(loads, 2);
+  stop();
+  pending.resolve();
+  await import('../src/memory-sample.ts');
+  await tick(60_000);
+  assert.equal(loads, 2);
+  assert.equal(requests, 0);
+  assert.equal(captures, 0);
+});
+
 test('AppImage warming respects nested and escaped mount points and skips drifting caches', async t => {
   const mounts = String.raw`dev / ext4
 dev /mnt/Open\040TV fuse.AppImage
@@ -116,9 +225,9 @@ test('desktop listen and projects work while startup watcher sync is blocked', a
   const health = await (await fetch(url + '/api/health?media=0')).json();
   assert.equal(health.ok, true);
   assert.ok(!('ffmpegPath' in health));
-  assert.equal((await fetch(url + '/api/projects')).status, 200);
+  assert.equal((await fetch(url + '/api/projects', { headers: { 'X-OpenTV-Token': server.apiToken } })).status, 200);
   const closing = server.close();
-  const retry = await server.app.request('/api/events');
+  const retry = await server.app.request('/api/events', { headers: { 'X-OpenTV-Token': server.apiToken } });
   assert.equal(retry.status, 204);
   assert.equal(retry.headers.get('connection'), 'close');
   sync.resolve(false);
@@ -236,4 +345,144 @@ test('lazy remake keeps the guarded multipart routes visible before loading', as
   assert.equal((await send('sessions', { origin: 'https://other.example' })).status, 403);
   assert.equal((await send('cast/generate')).status, 415);
   assert.equal((await send('sessions')).status, 400);
+});
+
+test('bundled BYOK transport loads Undici and streams text through a real CONNECT tunnel', async t => {
+  const { cwd, root } = await localCertificates(t);
+  // Match the sidecar's split ESM output and CommonJS loader in build.mjs.
+  await build({
+    entryPoints: [join(import.meta.dirname, '../../server/providers/compatible.ts')],
+    outdir: cwd, outExtension: { '.js': '.mjs' },
+    platform: 'node', target: 'node22', bundle: true, format: 'esm', splitting: true,
+    banner: { js: "import { createRequire as createSidecarRequire } from 'node:module'; globalThis.require ??= createSidecarRequire(import.meta.url);" },
+  });
+  const requests = [];
+  const upstream = createHttpsServer({
+    key: await readFile(join(cwd, 'server.key')), cert: await readFile(join(cwd, 'server.pem')),
+  }, async (req, res) => {
+    requests.push(req.method + ' ' + req.url);
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'fixture' }] }));
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    if (!JSON.parse(body).stream) return res.writeHead(400).end();
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"first"}}]}\n\ndata: {"choices":');
+    setImmediate(() => res.end('[{"delta":{"content":" second"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+  });
+  const listen = async server => {
+    t.after(() => { server.close(); });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server.address().port;
+  };
+  const tunnels = [];
+  const proxyPort = await listen(tunnelProxy(await listen(upstream), tunnels));
+  const entry = pathToFileURL(join(cwd, 'compatible.mjs'));
+  // Only the new dispatcher knows the proxy. Native fetch cannot resolve .invalid.
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { configureCompatibleProxy, listCompatibleModels, generateByokText } from '${entry.href}';
+    configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:${proxyPort}' });
+    const baseUrl = 'https://api.example.invalid/v1';
+    const [model] = await listCompatibleModels({ providerId: 'relay', baseUrl });
+    assert.equal(model?.id, 'fixture');
+    const deltas = [];
+    const result = await generateByokText({
+      baseUrl, model: model.id, messages: [{ role: 'user', content: 'fixture' }],
+      onDelta: delta => deltas.push(delta),
+    });
+    assert.deepEqual(deltas, ['first', ' second']);
+    assert.equal(result.content, 'first second');
+    assert.equal(result.finishReason, 'stop');
+  `], { timeout: 20000, env: {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
+    ELECTRON_RUN_AS_NODE: '1', NODE_EXTRA_CA_CERTS: root,
+  } });
+  assert.deepEqual(requests, ['GET /v1/models', 'POST /v1/chat/completions']);
+  assert.ok(tunnels.length > 0 && tunnels.every(host => host === 'api.example.invalid:443'));
+});
+
+test('desktop PAC queues outbound bootstrap work while local Studio stays available', async t => {
+  const home = await temporary(t);
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const runtimeConfig = {
+    current: () => ({}), start() { calls.push('config'); }, close() {},
+    refresh() { calls.push('wake'); },
+  };
+  const server = await createServer({
+    projectsDir: join(home, 'projects'), configPath: join(home, 'config.json'), enableWatcher: false,
+    initialProxy: gate.promise, runtimeConfig,
+  });
+  t.after(async () => { gate.resolve(); await server.close(); });
+  server.providers.listModelsWithWarnings = async () => { calls.push('models'); return { models: [], warnings: [] }; };
+  server.providers.getAccountStatus = async () => { calls.push('account'); return {}; };
+  server.agentRuntime.refreshAgentAccount = async () => {};
+  server.templateStore.listTemplates = async () => { calls.push('templates'); return []; };
+  server.templateStore.getCatalogStatus = async () => ({});
+  await server.listen(0);
+  const remote = ['models', 'account/status', 'templates', 'runtime-config?wake=1']
+    .map(route => server.app.request('/api/' + route));
+  for (const route of ['health?media=0', 'projects', 'settings', 'runtime-config']) {
+    assert.equal((await server.app.request('/api/' + route)).status, 200);
+  }
+  assert.deepEqual(calls, []);
+  gate.resolve();
+  for (const response of await Promise.all(remote)) assert.equal(response.status, 200);
+  assert.deepEqual(calls.sort(), ['account', 'config', 'models', 'templates', 'wake']);
+});
+
+test('PAC cannot resume an abandoned mutation or block local project media', async () => {
+  const { Hono } = await import('hono');
+  const { deferDesktopNetwork } = await import('../../server/desktop-proxy.ts');
+  const gate = Promise.withResolvers();
+  const app = new Hono();
+  deferDesktopNetwork(app, gate.promise);
+  const actions = [];
+  app.all('*', c => {
+    actions.push(c.req.method);
+    return c.text('local');
+  });
+  const controller = new AbortController();
+  const deleted = app.request('/api/projects/example?deleteFiles=true', { method: 'DELETE', signal: controller.signal });
+  controller.abort();
+  const reads = await Promise.race([
+    Promise.all(['file', 'thumb'].flatMap(asset => ['GET', 'HEAD'].map(method =>
+      app.request('/api/projects/example/assets/' + asset + '?path=assets/still.png', { method })))),
+    new Promise(resolve => setImmediate(resolve)),
+  ]);
+  gate.resolve();
+  assert.equal((await deleted).status, 499);
+  assert.deepEqual(reads?.map(response => response.status), [200, 200, 200, 200]);
+  assert.deepEqual(actions, ['GET', 'HEAD', 'GET', 'HEAD']);
+});
+
+test('a renderer request can cancel without releasing the shared PAC wait', async t => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url);
+    if (url.includes('waitForProxy')) await gate.promise;
+    return new Response(null);
+  });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: { proxyPending: '' } } } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else delete globalThis.document;
+  });
+  const { apiFetch } = await import('../../web/src/api/transport.ts?pac');
+  const controller = new AbortController();
+  const models = apiFetch('/models');
+  const request = apiFetch('/templates', { signal: controller.signal });
+  controller.abort();
+  const aborted = await Promise.race([
+    request.then(() => false, error => error.name === 'AbortError'),
+    new Promise(resolve => setImmediate(() => resolve(false))),
+  ]);
+  assert.deepEqual(calls, ['/api/health?media=0&waitForProxy=1']);
+  gate.resolve();
+  await models;
+  assert.equal(aborted, true);
+  assert.deepEqual(calls, ['/api/health?media=0&waitForProxy=1', '/api/models']);
 });

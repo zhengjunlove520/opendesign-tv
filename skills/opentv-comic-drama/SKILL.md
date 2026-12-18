@@ -1,9 +1,9 @@
 ---
 name: opentv-comic-drama
-description: End-to-end AI motion comic (漫剧 / 动态漫画) production playbook for OpenDesign TV: novel/script -> entity extraction & consistency lock -> stylized panels (Nano Banana 3 / GPT Image 2.6 / Seedream 5.0) -> motion/ref2v/extend/upscale video -> multi-speaker voiceover -> FFmpeg + SRT final.mp4.
+description: End-to-end AI motion comic (漫剧 / 动态漫画) production playbook for OpenTV: novel/script -> entity extraction & consistency lock -> stylized panels (Nano Banana 3 / GPT Image 2.6 / Seedream 5.0) -> motion/ref2v/extend/upscale video -> multi-speaker voiceover -> FFmpeg + SRT final.mp4.
 ---
 
-# OpenDesign TV Motion Comic (漫剧) Playbook
+# OpenTV Motion Comic (漫剧) Playbook
 
 Use this playbook when producing stylized anime, guofeng cyber, or webtoon motion comics (`kind: 'comic-drama'`, `9:16` vertical or `16:9` horizontal).
 
@@ -11,7 +11,7 @@ Use this playbook when producing stylized anime, guofeng cyber, or webtoon motio
 
 **Always call `opentv_list_models` first and pick ONLY models with `available: true`.**
 
-- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenDesign TV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenTV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
 - **AtlasCloud BYOK (configured, `available: true`)**: use the motion-comic model stack below:
 
 | Stage | Recommended BYOK Model | Alternative | Why |

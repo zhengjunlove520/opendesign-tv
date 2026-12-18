@@ -1,11 +1,11 @@
 ---
 name: canvas-asset-wiring-auditor
-description: Audit an OpenDesign TV canvas before spending generation credits — verify missing reference images, dangling edges, model/mode compatibility, aspect ratio drift, duration totals, and media playability, then repair wiring safely.
+description: Audit an OpenTV canvas before spending generation credits — verify missing reference images, dangling edges, model/mode compatibility, aspect ratio drift, duration totals, and media playability, then repair wiring safely.
 ---
 
 # Canvas Asset Wiring & Pre-Flight Auditor (画布资产挂接与发射前巡检)
 
-Inspect an existing OpenDesign TV canvas and project folder to catch broken references, incompatible model modes, and duration mismatches **before** running paid generation or final FFmpeg stitching.
+Inspect an existing OpenTV canvas and project folder to catch broken references, incompatible model modes, and duration mismatches **before** running paid generation or final FFmpeg stitching.
 
 ## 1. Execution & Cost Boundary
 

@@ -1,12 +1,18 @@
+import { mcpConfigPreview } from '../../utils/mcpConfigPreview';
+import { OPENTV_GITHUB_REPOSITORY } from '../../utils/githubRepository';
+import { BRAND } from '@shared/brand';
+import { TelemetrySettings } from './TelemetrySettings';
+import { UpdateStatusLine } from '../updates/UpdateStatusLine';
 import { StoragePanel } from './StoragePanel';
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
 import { apiEnvironment, appUpdates, diagnostics, getHost } from '../../host';
 import { desktopAppVersion } from './desktopVersion';
+import { CommunityChat } from '../common/CommunityChat';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
@@ -28,8 +34,6 @@ import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models'
 import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import {
-  getTrackingRuntimeStatus,
-  subscribeTrackingStatus,
   trackUiClick,
 } from '../../tracking/tracert';
 import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
@@ -53,16 +57,18 @@ import { LocalIntegrationCleanup } from './LocalIntegrationCleanup';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
+import { OpenSkydiveSettingsSection } from './OpenSkydiveSettingsSection';
 import { LazyStyle } from '../common/LazyStyle';
 import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
+import { sendUpdateReadyAction, updateReadyText, useUpdateReady } from '../updates/updateReady';
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
   const t = useI18n();
   const isZh = locale === 'zh-CN';
   const theme = useAppStore((s) => s.theme);
-  const section = useAppStore((s) => s.settingsSection);
+  const section = useAppStore(s => s.settingsSection === 'openskydive' && s.runtimeConfig.killSwitches?.openSkydive === false ? 'account' : s.settingsSection);
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
   const closeSettings = useAppStore((s) => s.closeSettings);
 
@@ -120,6 +126,20 @@ export function SettingsCenter() {
     if (canCheckUpdates) return host.subscribe(appUpdates, 'checking', value => setCheckingUpdates(value === true));
   }, [canCheckUpdates, host]);
 
+  const updateReady = useUpdateReady();
+  const readyText = updateReadyText(locale);
+  const [restartingUpdate, setRestartingUpdate] = useState(false);
+  const restartUpdate = async (version: string) => {
+    if (restartingUpdate) return;
+    setRestartingUpdate(true);
+    try {
+      await sendUpdateReadyAction('restart', version, 'settings');
+    } finally {
+      // The main process may refuse while jobs run. Allow a later retry.
+      schedule(() => setRestartingUpdate(false), 1500);
+    }
+  };
+
   const checkForUpdates = async () => {
     setCheckingUpdates(true);
     const result = await host.invoke(appUpdates, 'checkForUpdates').catch(() => ({ ok: false }));
@@ -132,14 +152,13 @@ export function SettingsCenter() {
   const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
-  const trackingStatus = useSyncExternalStore(
-    subscribeTrackingStatus,
-    getTrackingRuntimeStatus,
-    getTrackingRuntimeStatus,
-  );
-
-  const copyText = (text: string, id: string) => {
-    void navigator.clipboard?.writeText(text);
+  const copyText = async (text: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      pushToast(t.plugins.copyFailed, 'error');
+      return;
+    }
     setCopiedId(id);
     pushToast(isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'success');
     schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
@@ -183,8 +202,7 @@ export function SettingsCenter() {
   const handleAccountLogin = async () => {
     setAccountBusy(true);
     try {
-      if (!(await loginOpenDesign({ hookId: 'settings_account_signin' }))) return;
-      pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
+      await loginOpenDesign({ hookId: 'settings_account_signin' });
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
     } finally {
@@ -217,6 +235,9 @@ export function SettingsCenter() {
           </div>
         </div>
       );
+    }
+    if (section === 'openskydive') {
+      return <OpenSkydiveSettingsSection />;
     }
     if (section === 'local') {
       return <LocalAgentsSection />;
@@ -255,7 +276,7 @@ export function SettingsCenter() {
                       size="md"
                       variant="accent"
                       fallback={accountAvatarInitial}
-                      alt={accountStatus.displayName || accountStatus.email || 'OpenDesign TV'}
+                      alt={accountStatus.displayName || accountStatus.email || BRAND.displayName}
                     />
                   ) : (
                     <ProviderAvatar providerId="opendesign" size="lg" />
@@ -591,8 +612,8 @@ export function SettingsCenter() {
         : accountStatus.signedIn
           ? `${plan ? `OpenDesign ${plan}` : pendingPlanLabel(isZh)} · ${scope.displayName}`
           : isZh
-            ? 'OpenDesign TV 开源社区版'
-            : 'OpenDesign TV Open Source';
+            ? `${BRAND.displayName} 开源社区版`
+            : `${BRAND.displayName} Open Source`;
       const usageSubdesc = accountStatus?.signedIn
         ? accountStatus.billing
           ? isZh
@@ -881,8 +902,8 @@ export function SettingsCenter() {
               </h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? `将 OpenDesign TV 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
-                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenDesign TV’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
+                  ? `将 ${BRAND.displayName} 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
+                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to ${BRAND.displayName}’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
               </p>
             </div>
 
@@ -891,17 +912,16 @@ export function SettingsCenter() {
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">Streamable HTTP Endpoint</div>
                   <div className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>
-                    {mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp'}
+                    {mcpConfig?.endpoint}
                   </div>
+                  <div className="otv-sc-row-desc">{t.plugins.privateConfig} {t.plugins.httpSession}</div>
                 </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
+                <Button type="button" variant="secondary" size="sm"
                   icon={copiedId === 'endpoint' ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
-                  onClick={() => copyText(mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp', 'endpoint')}
+                  disabled={!selectedClient?.httpConfigText}
+                  onClick={() => selectedClient?.httpConfigText && void copyText(selectedClient.httpConfigText, 'endpoint')}
                 >
-                  <span>{isZh ? '复制' : 'Copy'}</span>
+                  <span>{t.plugins.copyConfig} · {selectedClient?.name}</span>
                 </Button>
               </div>
               <div className="otv-sc-row">
@@ -911,10 +931,7 @@ export function SettingsCenter() {
                     {mcpConfig?.stdioCommand ?? 'npm run mcp'}
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
+                <Button type="button" variant="secondary" size="sm"
                   icon={copiedId === 'stdio' ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.stdioCommand ?? 'npm run mcp', 'stdio')}
                 >
@@ -936,10 +953,7 @@ export function SettingsCenter() {
                     </div>
                   </div>
                   {selectedClient && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
+                    <Button type="button" variant="secondary" size="sm"
                       icon={copiedId === selectedClient.id ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                       onClick={() => copyText(selectedClient.configText, selectedClient.id)}
                     >
@@ -965,7 +979,7 @@ export function SettingsCenter() {
                       ))}
                     </TabsList>
                   </Tabs>
-                  {selectedClient && <pre className="otv-sc-code">{selectedClient.configText}</pre>}
+                  {selectedClient && <pre className="otv-sc-code">{mcpConfigPreview(selectedClient.configText)}</pre>}
                 </div>
               </div>
             )}
@@ -1262,7 +1276,7 @@ export function SettingsCenter() {
             <div className="otv-sc-page-header">
               <h1 className="otv-sc-page-title">{isZh ? '外观' : 'Appearance'}</h1>
               <p className="otv-sc-page-desc">
-                {isZh ? '自定义 OpenDesign TV 工作区的显示主题。' : 'Customize how OpenDesign TV looks on this device.'}
+                {isZh ? `自定义 ${BRAND.displayName} 工作区的显示主题。` : `Customize how ${BRAND.displayName} looks on this device.`}
               </p>
             </div>
 
@@ -1344,8 +1358,8 @@ export function SettingsCenter() {
                   <h2 className="otv-sc-card-title">{isZh ? '无障碍与动效' : 'Accessibility'}</h2>
                   <p className="otv-sc-card-sub">
                     {isZh
-                      ? 'OpenDesign TV 自动遵循系统「减弱动态效果」与高对比度焦点设置。'
-                      : 'OpenDesign TV automatically respects your operating system reduced-motion and focus preferences.'}
+                      ? `${BRAND.displayName} 自动遵循系统「减弱动态效果」与高对比度焦点设置。`
+                      : `${BRAND.displayName} automatically respects your operating system reduced-motion and focus preferences.`}
                   </p>
                 </div>
               </div>
@@ -1356,8 +1370,6 @@ export function SettingsCenter() {
     }
 
     if (section === 'privacy') {
-      const telemetryLocked = trackingStatus.locked || trackingStatus.dntBlocked;
-      const telemetryChecked = !telemetryLocked && Boolean(userSettings.telemetryEnabled);
       return (
         <div className="otv-sc-page">
           <div className="otv-sc-page-inner">
@@ -1370,42 +1382,7 @@ export function SettingsCenter() {
               </p>
             </div>
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '帮助改进 OpenDesign TV' : 'Help us improve'}</div>
-                  <div className="otv-sc-row-desc">
-                    {trackingStatus.locked
-                      ? isZh
-                        ? '已通过环境变量（OPENTV_TELEMETRY=0 或 DO_NOT_TRACK=1）强制关闭匿名统计。'
-                        : 'Anonymous usage telemetry is disabled by environment policy (OPENTV_TELEMETRY=0 or DO_NOT_TRACK=1).'
-                      : trackingStatus.dntBlocked
-                        ? isZh
-                          ? '检测到浏览器已开启 Do Not Track，匿名统计已自动暂停。'
-                          : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
-                        : isZh
-                          ? '分享匿名功能使用统计及脱敏的桌面错误报告。你的项目、提示词、密钥和素材绝不会被发送。'
-                          : 'Share anonymous usage statistics and redacted desktop error reports. Your projects, prompts, keys, and media are never sent.'}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="plain"
-                  role="switch"
-                  aria-checked={telemetryChecked}
-                  aria-label={isZh ? '帮助改进 OpenDesign TV' : 'Help us improve'}
-                  disabled={telemetryLocked}
-                  data-testid="telemetry-toggle"
-                  className="otv-sc-switch"
-                  onClick={() => {
-                    if (telemetryLocked) return;
-                    void updateUserSettings({ telemetryEnabled: !userSettings.telemetryEnabled });
-                  }}
-                >
-                  <span className="otv-sc-switch-thumb" />
-                </Button>
-              </div>
-            </div>
+            <TelemetrySettings />
 
             <div className="otv-sc-card">
               <div className="otv-sc-row">
@@ -1487,37 +1464,33 @@ export function SettingsCenter() {
             </div>
 
             <div className="otv-sc-card">
-              <a
-                href="https://github.com/nexu-io/opendesign-tv#readme"
-                target="_blank"
-                rel="noreferrer"
-                className="otv-sc-row"
-                style={{ textDecoration: 'none', color: 'inherit' }}
-              >
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? 'OpenDesign TV 使用指南与案例' : 'OpenDesign TV Guide & Examples'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.'}
+              {[
+                {
+                  href: `${OPENTV_GITHUB_REPOSITORY}#readme`,
+                  label: isZh ? `${BRAND.displayName} 使用指南与案例` : `${BRAND.displayName} Guide & Examples`,
+                  description: isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.',
+                },
+                {
+                  href: `${OPENTV_GITHUB_REPOSITORY}/issues`,
+                  label: isZh ? '提交 Issue / 反馈建议' : 'Report an issue',
+                  description: isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.',
+                },
+              ].map(({ href, label, description }) => (
+                <a key={href} href={href} target="_blank" rel="noreferrer"
+                  className="otv-sc-row"
+                  style={{ textDecoration: 'none', color: 'inherit' }}
+                >
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{label}</div>
+                    <div className="otv-sc-row-desc">{description}</div>
                   </div>
-                </div>
-                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
-              </a>
-
-              <a
-                href="https://github.com/nexu-io/opendesign-tv/issues"
-                target="_blank"
-                rel="noreferrer"
-                className="otv-sc-row"
-                style={{ textDecoration: 'none', color: 'inherit' }}
-              >
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '提交 Issue / 反馈建议' : 'Report an issue'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.'}
-                  </div>
-                </div>
-                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
-              </a>
+                  <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
+                </a>
+              ))}
+              <div className="otv-sc-row">
+                <span className="otv-sc-row-label">{t.app.community}</span>
+                <CommunityChat />
+              </div>
 
               {host.surface === 'desktop' && host.available(diagnostics) && (
                 <div className="otv-sc-row">
@@ -1570,12 +1543,12 @@ export function SettingsCenter() {
       <div className="otv-sc-page">
         <div className="otv-sc-page-inner">
           <div className="otv-sc-page-header">
-            <h1 className="otv-sc-page-title">{isZh ? '关于 OpenDesign TV' : 'About OpenDesign TV'}</h1>
+            <h1 className="otv-sc-page-title">{isZh ? `关于 ${BRAND.displayName}` : `About ${BRAND.displayName}`}</h1>
           </div>
 
           <div className="otv-sc-card">
             <div className="otv-sc-about-hero">
-              <div className="otv-sc-about-logo" aria-label="OpenDesign TV">
+              <div className="otv-sc-about-logo" aria-label={BRAND.displayName}>
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   viewBox="-16 -16 323 323"
@@ -1595,13 +1568,28 @@ export function SettingsCenter() {
                   />
                 </svg>
               </div>
-              <h2 className="otv-sc-page-title" style={{ marginTop: 'var(--od-space-4)' }}>OpenDesign TV Studio</h2>
+              <h2 className="otv-sc-page-title" style={{ marginTop: 'var(--od-space-4)' }}>{BRAND.displayName} Studio</h2>
               <p className="otv-sc-page-desc">
                 {isZh
                   ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
                   : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
               {version && <span className="otv-sc-pill">v{version}</span>}
+              {canCheckUpdates && <UpdateStatusLine />}
+              {updateReady && (
+                <div className="otv-sc-row" data-testid="settings-update-ready" role="status">
+                  <span className="otv-sc-row-label">{readyText.status(updateReady.version)}</span>
+                  <Button
+                    type="button" variant="primary" size="sm"
+                    data-testid="settings-update-restart"
+                    disabled={restartingUpdate}
+                    aria-busy={restartingUpdate}
+                    onClick={() => void restartUpdate(updateReady.version)}
+                  >
+                    {readyText.restart}
+                  </Button>
+                </div>
+              )}
               {canCheckUpdates && (
                 <Button
                   type="button"
@@ -1649,10 +1637,8 @@ export function SettingsCenter() {
       {/* Main Content Area */}
       <main className="otv-sc-main">
         {keychainLocked && (
-          <div className="otv-sc-row" role="alert">
-            <span>{isZh
-              ? '无法读取已保存的凭据。请解锁系统钥匙串，Linux 用户请先启用 GNOME Keyring 或 KWallet，然后重试。'
-              : 'Saved credentials are unavailable. Unlock your system keychain or enable GNOME Keyring or KWallet on Linux, then retry.'}</span>
+          <div className="otv-sc-row otv-sc-keychain-alert" role="alert">
+            <span>{t.settings.credentialStore[host.platform]}</span>
             <Button variant="secondary" size="sm" type="button"
               onClick={() => void Promise.all([refreshProviders(), refreshAccount(true)])}>
               <span>{isZh ? '重试' : 'Retry'}</span>

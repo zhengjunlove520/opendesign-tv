@@ -1,8 +1,8 @@
-# Camera Grammar Reference for OpenDesign TV
+# Camera Grammar Reference for OpenTV
 
 ## Shot Scale & Lens Pairing
 
-| Shot Scale | Typical Lens | Best Use in AI Video | OpenDesign TV Preset Anchor |
+| Shot Scale | Typical Lens | Best Use in AI Video | OpenTV Preset Anchor |
 | --- | --- | --- | --- |
 | Extreme Wide / Establishing (EWS) | 21–24mm | World reveal, skyline, architectural scale | `cam-crane-reveal` |
 | Wide / Full Body (WS) | 28–35mm | Blocking two characters, chase geography | `cam-handheld-chase` |

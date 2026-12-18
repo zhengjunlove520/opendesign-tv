@@ -10,17 +10,19 @@ export function StoragePanel() {
   const t = storageText[locale];
   const [rows, setRows] = useState<StorageRow[]>([]);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<'failure' | 'openUpdateFailure' | 'updateFailure'>();
 
   async function manage(command: StorageCommand, group?: StorageGroup) {
     setBusy(true);
-    setFailed(false);
+    setFailure(undefined);
+    const message = group !== 'updates' ? 'failure'
+      : command === 'reveal' ? 'openUpdateFailure' : 'updateFailure';
     try {
       const result = await host.invoke<StorageRow[]>(storage, 'manage', { command, group });
-      if (!result.ok) setFailed(true);
+      if (!result.ok) setFailure(message);
       else if (command !== 'reveal') setRows(result.data);
     } catch {
-      setFailed(true);
+      setFailure(message);
     } finally {
       setBusy(false);
     }
@@ -38,14 +40,14 @@ export function StoragePanel() {
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void manage('scan')}>{t.refresh}</Button>
       </div>
       <div className="otv-sc-row">
-        <div className="otv-sc-row-desc" role="status">{failed ? t.failure : busy ? t.scanning : t.hint}</div>
+        <div className="otv-sc-row-desc" role="status">{failure ? t[failure] : busy ? t.scanning : t.hint}</div>
       </div>
       {rows.map(({ group, available, bytes, reclaimable, partial }) => (
         <div className="otv-sc-row" key={group}>
           <div className="otv-sc-row-info">
             <div className="otv-sc-row-label">{t[group]}</div>
             <div className="otv-sc-row-desc">
-              {formatStorage(bytes, locale)}{partial && ` · ${t.partial}`}
+              {formatStorage(bytes, locale, partial)}{partial && ` · ${t.partial}`}
             </div>
           </div>
           <Button variant="secondary" size="sm" disabled={busy || !available} onClick={() => void manage('reveal', group)}>
@@ -53,7 +55,7 @@ export function StoragePanel() {
           </Button>
           {group !== 'projects' && reclaimable > 0 && (
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => void manage('clean', group)}>
-              {group === 'models' ? t.remove : t.clean} · {formatStorage(reclaimable, locale)}
+              {group === 'models' ? t.remove : group === 'updates' ? t.clearUpdates : t.clean} · {formatStorage(reclaimable, locale)}
             </Button>
           )}
         </div>

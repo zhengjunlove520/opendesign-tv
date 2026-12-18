@@ -21,7 +21,7 @@ import { withProviderConfigLock } from '../../server/providers/config-lock.ts';
 import { readConfigBytes, writePrivateConfig } from '../../server/providers/private-config.ts';
 import path from 'node:path';
 
-const VALID_ENGINES = new Set(['freevideo', 'comfyui', 'sglang', 'h3c']);
+const VALID_ENGINES = new Set(['freevideo', 'comfyui', 'sglang', 'h3c', 'h3-ncnn']);
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8188';
 const PROVIDER_ID = 'local-minimax-h3';
 
@@ -31,6 +31,11 @@ function parseArgs(argv) {
   let configPath = '';
   let h3cBin = '';
   let h3cModelDir = '';
+  let h3ncnnBin = '';
+  let h3ncnnModelDir = '';
+  let h3ncnnLora = '';
+  let h3ncnnRoughMode = '';
+  let h3ncnnSteps = '';
   let name = 'Local MiniMax H3 (Free)';
   let json = false;
 
@@ -46,13 +51,23 @@ function parseArgs(argv) {
       h3cBin = argv[++i].trim();
     } else if (arg === '--h3c-model-dir' && argv[i + 1]) {
       h3cModelDir = argv[++i].trim();
+    } else if (arg === '--h3ncnn-bin' && argv[i + 1]) {
+      h3ncnnBin = argv[++i].trim();
+    } else if (arg === '--h3ncnn-model-dir' && argv[i + 1]) {
+      h3ncnnModelDir = argv[++i].trim();
+    } else if (arg === '--h3ncnn-lora' && argv[i + 1]) {
+      h3ncnnLora = argv[++i].trim();
+    } else if (arg === '--h3ncnn-rough-mode' && argv[i + 1]) {
+      h3ncnnRoughMode = argv[++i].trim();
+    } else if (arg === '--h3ncnn-steps' && argv[i + 1]) {
+      h3ncnnSteps = argv[++i].trim();
     } else if (arg === '--name' && argv[i + 1]) {
       name = argv[++i].trim();
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: register-h3.mjs --base-url <url> --engine <freevideo|comfyui|sglang|h3c> [--config <path>] [--h3c-bin <path>] [--h3c-model-dir <path>] [--json]',
+        'Usage: register-h3.mjs --base-url <url> --engine <freevideo|comfyui|sglang|h3c|h3-ncnn> [--config <path>] [--h3c-bin <path>] [--h3c-model-dir <path>] [--h3ncnn-bin <path>] [--h3ncnn-model-dir <path>] [--h3ncnn-lora <path>] [--h3ncnn-rough-mode <0-3>] [--h3ncnn-steps <n>] [--json]',
       );
       process.exit(0);
     }
@@ -65,6 +80,8 @@ function parseArgs(argv) {
   if (!baseUrl) {
     if (engine === 'h3c' && h3cModelDir) {
       baseUrl = `h3c://${h3cModelDir}`;
+    } else if (engine === 'h3-ncnn' && h3ncnnModelDir) {
+      baseUrl = `h3ncnn://${h3ncnnModelDir}`;
     } else if (engine === 'sglang') {
       baseUrl = 'http://127.0.0.1:30000';
     } else {
@@ -78,15 +95,25 @@ function parseArgs(argv) {
     configPath: configPath || resolveOpenTvConfigPath(),
     h3cBin,
     h3cModelDir,
+    h3ncnnBin,
+    h3ncnnModelDir,
+    h3ncnnLora,
+    h3ncnnRoughMode,
+    h3ncnnSteps,
     name: name || 'Local MiniMax H3 (Free)',
     json,
   };
 }
 
-function buildNotes({ engine, h3cBin, h3cModelDir }) {
+function buildNotes({ engine, h3cBin, h3cModelDir, h3ncnnBin, h3ncnnModelDir, h3ncnnLora, h3ncnnRoughMode, h3ncnnSteps }) {
   const parts = [`engine=${engine}`];
   if (h3cBin) parts.push(`h3cBin=${h3cBin}`);
   if (h3cModelDir) parts.push(`h3cModelDir=${h3cModelDir}`);
+  if (h3ncnnBin) parts.push(`h3ncnnBin=${h3ncnnBin}`);
+  if (h3ncnnModelDir) parts.push(`h3ncnnModelDir=${h3ncnnModelDir}`);
+  if (h3ncnnLora) parts.push(`h3ncnnLora=${h3ncnnLora}`);
+  if (h3ncnnRoughMode) parts.push(`h3ncnnRoughMode=${h3ncnnRoughMode}`);
+  if (h3ncnnSteps) parts.push(`h3ncnnSteps=${h3ncnnSteps}`);
   return parts.join('; ');
 }
 

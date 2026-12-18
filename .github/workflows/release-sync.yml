@@ -24,6 +24,10 @@ on:
         type: boolean
         default: false
     secrets:
+      APPLE_TEAM_ID:
+        required: false
+      OPENTV_MIRROR_URL:
+        required: false
       CLOUDFLARE_R2_RELEASES_AK:
         required: false
       CLOUDFLARE_R2_RELEASES_SK:
@@ -50,7 +54,7 @@ on:
         description: Windows percentage (0-100)
         type: string
       staging_percentage:
-        description: Updater rollout percentage (1-100). Leave empty for full availability.
+        description: Updater rollout percentage (1-100). Empty starts new stable releases at 10% (100 for full); test builds and feeds_only promotions default to full.
         type: string
       feeds_only:
         description: Adjust active rollout or promote both feeds and all download links at 100%
@@ -74,6 +78,7 @@ on:
         type: boolean
 
 permissions:
+  actions: read
   contents: write
 
 # CopyObject cannot conditionally replace a destination. Serialize all writers,
@@ -84,7 +89,11 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'nexu-io/opendesign-tv'
+    if: >-
+      github.repository_id == '1496612577' && (inputs.dry_run || github.ref == 'refs/heads/main' ||
+      (github.ref_type == 'tag' && github.ref_name == (github.event.release.tag_name || inputs.tag)))
+    # Real syncs write production R2 and send the Feishu card. Dry runs need no approval.
+    environment: ${{ !(inputs.dry_run || false) && 'desktop-production-release' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -105,13 +114,26 @@ jobs:
       # Backfills can target tags that predate the sync scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.dry_run && github.sha || 'main' }}
+          ref: ${{ (inputs.dry_run || github.ref_type == 'tag' && github.event_name != 'release') && github.sha || 'main' }}
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
 
+      - name: Recheck the release tag before sync
+        if: github.ref_type == 'tag' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+          [[ "$(git rev-parse --verify "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module <<'JS'
+          import { requireTagRules } from './scripts/release/tag.ts';
+          requireTagRules(process.env.RELEASE_TAG, process.env.GITHUB_REPOSITORY);
+          JS
       - name: Install locked dependencies for YAML parsing
         run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
@@ -130,6 +152,7 @@ jobs:
         id: upload
         if: env.DRY_RUN == 'false'
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           GH_TOKEN: ${{ github.token }}
           LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
@@ -145,8 +168,16 @@ jobs:
           echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
           exit 1
 
+      - name: Verify public feeds, downloads and ZIP ranges
+        id: verify
+        if: env.DRY_RUN == 'false' && steps.upload.outputs.synced == 'true'
+        env:
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          FULL: ${{ steps.upload.outputs.full }}
+        run: node scripts/release/verify-public.ts
+
       - name: Refresh installer checksums without deleting GitHub assets
-        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.upload.outputs.synced == 'true'
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.verify.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           SYNCED: ${{ steps.upload.outputs.synced }}
@@ -157,6 +188,9 @@ jobs:
         id: card
         env:
           SYNCED: ${{ steps.upload.outputs.synced }}
+          RELEASE_ACTOR: ${{ github.triggering_actor }}
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
         run: node scripts/release/sync.ts card
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -169,8 +203,13 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.full == 'true' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.pointers_updated == 'true' && steps.verify.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
+          OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
+          SYNCED: ${{ steps.upload.outputs.synced }}
+          RELEASE_ACTOR: ${{ github.triggering_actor }}
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}

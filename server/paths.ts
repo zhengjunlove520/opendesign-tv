@@ -9,8 +9,8 @@ export function mcpArgs(root = REPO_ROOT): string[] {
     : ['--experimental-strip-types', path.join(root, 'mcp', 'index.ts')];
 }
 
-export function cliArgs(root = REPO_ROOT): string[] {
-  return import.meta.url.endsWith('.mjs')
+export function cliArgs(root = REPO_ROOT, packaged = import.meta.url.endsWith('.mjs')): string[] {
+  return packaged
     ? [path.join(root, 'cli', 'index.mjs')]
     : ['--experimental-strip-types', path.join(root, 'cli', 'index.ts')];
 }

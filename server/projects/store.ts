@@ -265,7 +265,7 @@ export function isCanonicalProjectId(id: unknown): id is string {
 }
 
 export function sanitizeFilename(raw: string): string {
-  const base = path.basename(raw.trim()).replace(/[\x00-\x1f/\\:]/g, '-');
+  const base = path.basename(raw.trim()).replace(/[\x00-\x1f/\\:]/g, '-').replace(/(?<![. ])[. ]+$/, '');
   return base || `asset-${Date.now()}`;
 }
 
@@ -308,7 +308,13 @@ export interface CreateProjectInput {
   initialEdges?: CanvasEdge[];
 }
 
+function hasDimensions({ width, height }: { width?: number; height?: number }) {
+  return typeof width === 'number' && Number.isFinite(width) && width > 0 &&
+    typeof height === 'number' && Number.isFinite(height) && height > 0;
+}
+
 export interface SaveAssetBufferOptions {
+  imageOrigin?: AssetItem['imageOrigin'];
   signal?: AbortSignal;
   buffer: Buffer;
   filename: string;
@@ -422,8 +428,8 @@ export function clientProject(project: ProjectMetadata) {
   if (!project.videoOrders) return project;
   return {
     ...project,
-    videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd }) =>
-      ({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd })),
+    videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take }) =>
+      ({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take: { modelId: take?.modelId } })),
   };
 }
 
@@ -796,9 +802,9 @@ export class ProjectStore {
           && o.workspaceId === order.workspaceId);
         const previous = orders[index];
         if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
-        if (previous?.status === 'saved' || previous?.status === 'failed') return project;
+        if (previous?.status === 'saved' || previous?.status === 'failed' || (previous?.status === 'succeeded' && order.status === 'pending')) return project;
         if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
-        if (previous) orders[index] = order;
+        if (previous) orders[index] = { ...order, supersededBy: order.supersededBy ?? previous.supersededBy };
         else orders.push(order);
       }
       project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
@@ -1580,6 +1586,7 @@ export class ProjectStore {
         sizeBytes: file.sizeBytes,
         canvasId: indexed?.canvasId,
         nodeId: indexed?.nodeId,
+        ...(indexed?.imageOrigin && { imageOrigin: indexed.imageOrigin }),
         model: indexed?.model,
         prompt: indexed?.prompt,
         source: indexed?.source ?? 'local',
@@ -1707,13 +1714,7 @@ export class ProjectStore {
     this.notifyWrite(project.id);
     await writeFile(absPath, opts.buffer);
 
-    const hasExplicitDims =
-      typeof opts.width === 'number' &&
-      Number.isFinite(opts.width) &&
-      opts.width > 0 &&
-      typeof opts.height === 'number' &&
-      Number.isFinite(opts.height) &&
-      opts.height > 0;
+    const hasExplicitDims = hasDimensions(opts);
     const probedDims =
       kind === 'image' && !hasExplicitDims
         ? probeImageBufferDimensions(opts.buffer)
@@ -1748,6 +1749,7 @@ export class ProjectStore {
       height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: opts.buffer.length,
+      ...(opts.imageOrigin && { imageOrigin: opts.imageOrigin }),
       sha256: isPreviewMedia(kind) ? createHash('sha256').update(opts.buffer).digest('hex') : undefined,
       canvasId: opts.canvasId,
       nodeId: opts.nodeId,
@@ -1835,13 +1837,7 @@ export class ProjectStore {
       await copyFile(sourceAbsPath, absPath);
     }
 
-    const hasExplicitDims =
-      typeof opts.width === 'number' &&
-      Number.isFinite(opts.width) &&
-      opts.width > 0 &&
-      typeof opts.height === 'number' &&
-      Number.isFinite(opts.height) &&
-      opts.height > 0;
+    const hasExplicitDims = hasDimensions(opts);
     const probedDims =
       kind === 'image' && !hasExplicitDims
         ? await probeImageFileDimensions(absPath)
@@ -1908,19 +1904,15 @@ export class ProjectStore {
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
     const kind = meta.kind ?? inferAssetKindFromFilename(normalizedRel);
 
-    const hasExplicitDims =
-      typeof meta.width === 'number' &&
-      Number.isFinite(meta.width) &&
-      meta.width > 0 &&
-      typeof meta.height === 'number' &&
-      Number.isFinite(meta.height) &&
-      meta.height > 0;
+    const hasExplicitDims = hasDimensions(meta);
     const probedDims =
       kind === 'image' && !hasExplicitDims
         ? await probeImageFileDimensions(absPath)
         : undefined;
 
+    const sha256 = isPreviewMedia(kind) ? await hashFile(absPath) : undefined;
     const item: AssetItem = {
+      ...(kind === 'image' && sha256 && sha256 === meta.sha256 && meta.imageOrigin && { imageOrigin: meta.imageOrigin }),
       id: meta.id ?? `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
       projectName: project.name,
@@ -1935,7 +1927,7 @@ export class ProjectStore {
       height: hasExplicitDims ? meta.height : probedDims?.height,
       durationSec: meta.durationSec,
       sizeBytes: info.size,
-      sha256: isPreviewMedia(kind) ? await hashFile(absPath) : undefined,
+      sha256,
       canvasId: meta.canvasId,
       nodeId: meta.nodeId,
       model: meta.model,

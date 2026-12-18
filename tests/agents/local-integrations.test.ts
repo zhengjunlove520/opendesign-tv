@@ -109,7 +109,7 @@ test('official npx.cmd bypasses cmd.exe and only the Electron fallback re-enable
   await writeFile(cmd, '"%NODE_EXE%" "%NPX_CLI_JS%" %*');
   const args = ['-p', 'sculta-3d', 'sculta', 'space & %VAR% "literal"'];
   const base = { ELECTRON_RUN_AS_NODE: '1', OPENTV_PARENT_PID: '3', OPENTV_MCP_URL: 'old', PATH: 'keep' };
-  t.mock.property(process, 'env', { ...process.env, ...base });
+  t.mock.property(process, 'env', { ...base });
   const fallback = await agentInvocation(cmd, args);
   assert.equal(fallback.bin, process.execPath);
   assert.deepEqual(fallback.args, [script, ...args]);
@@ -120,6 +120,52 @@ test('official npx.cmd bypasses cmd.exe and only the Electron fallback re-enable
   const bundled = await agentInvocation(cmd, args);
   assert.equal(bundled.bin, node);
   assert.deepEqual(buildExternalAgentEnv(base, undefined, bundled.spawnOptions?.env), { PATH: 'keep' });
+});
+
+test('packaged Windows app runs npm shims with console node.exe so native CLIs stay hidden', async t => {
+  const { root } = await fixture(t);
+  const npm = path.join(root, 'npm');
+  const script = path.join(npm, 'node_modules/@openai/codex/bin/codex.js');
+  await mkdir(path.dirname(script), { recursive: true });
+  await writeFile(script, '');
+  // npm's generated cmd-shim, as installed by `npm i -g @openai/codex` on Windows.
+  const cmd = path.join(npm, 'codex.cmd');
+  await writeFile(cmd, [
+    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', ')',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+  ].join('\r\n'));
+  const nodeDir = path.join(root, 'nodejs');
+  const node = path.join(nodeDir, 'node.exe');
+  const empty = path.join(root, 'empty');
+  await mkdir(nodeDir, { recursive: true });
+  await mkdir(empty, { recursive: true });
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', OPENTV_DESKTOP_APP: '1', PATH: '' };
+  t.mock.property(process, 'env', env);
+  const args = ['--version'];
+  // Restore before fixture cleanup and the POSIX check below.
+  const platform = t.mock.property(process, 'platform', 'win32');
+  let fallback;
+  try {
+    // No node.exe on PATH: keep the Electron fallback so detection still works.
+    env.PATH = ['relative', empty].join(path.delimiter);
+    fallback = await agentInvocation(cmd, args);
+    assert.deepEqual(fallback, {
+      bin: process.execPath, args: [script, ...args], spawnOptions: { env: { ELECTRON_RUN_AS_NODE: '1' } },
+    });
+
+    // The shim itself would run `node` from PATH. Electron-only variables must not reach it.
+    await writeFile(node, '');
+    env.PATH = ['relative', empty, nodeDir].join(path.delimiter);
+    const consoleNode = await agentInvocation(cmd, args);
+    assert.deepEqual(consoleNode, { bin: node, args: [script, ...args] });
+    assert.equal(buildExternalAgentEnv(env, undefined, consoleNode.spawnOptions?.env).ELECTRON_RUN_AS_NODE, undefined);
+  } finally {
+    platform.mock.restore();
+  }
+
+  // macOS and Linux keep running the shim target with the current runtime.
+  if (process.platform !== 'win32') assert.deepEqual(await agentInvocation(cmd, args), fallback);
 });
 
 test('tool lookup orders Node versions numerically and includes user package managers', async t => {
@@ -367,16 +413,17 @@ test('MCP routes consume startup notices once and replace stale failures on unin
     writeRuntimeState: true, enableWatcher: false, projectsDir: path.join(root, 'projects'),
     configPath: path.join(root, 'config.json'),
   });
+  const auth = { 'X-OpenTV-Token': server.apiToken! };
   const post = (route: string, body: object, headers: Record<string, string> = { 'content-type': 'application/json' }) =>
-    server.app.request('/api/mcp/' + route, { method: 'POST', body: JSON.stringify(body), headers });
+    server.app.request('/api/mcp/' + route, { method: 'POST', body: JSON.stringify(body), headers: { ...auth, ...headers } });
   const config = async () => {
-    const response = await server.app.request('/api/mcp/config');
+    const response = await server.app.request('/api/mcp/config', { headers: auth });
     assert.equal(response.status, 200);
     return response.json() as Promise<{ newHosts: string[]; failedHosts: string[] }>;
   };
   try {
     await server.listen(0, '127.0.0.1');
-    assert.equal((await server.app.request('/api/mcp/config', { headers: { host: 'example.org' } })).status, 403);
+    assert.equal((await server.app.request('/api/mcp/config', { headers: { ...auth, host: 'example.org' } })).status, 403);
     assert.equal((await post('cleanup', { confirm: true }, { 'content-type': 'text/plain' })).status, 415);
     assert.equal((await post('cleanup', {})).status, 403);
     assert.equal((await post('cleanup', { confirm: true }, {

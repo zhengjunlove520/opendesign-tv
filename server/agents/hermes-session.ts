@@ -1,3 +1,4 @@
+import { turnHeaders } from '../local-auth.ts';
 import { appendFile, chmod, copyFile, lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -45,7 +46,7 @@ export async function stageHermesSession(env: NodeJS.ProcessEnv, url: string) {
   if (config.errors.length || (config.contents && !isMap(config.contents))) {
     throw new Error('Invalid Hermes profile configuration.');
   }
-  config.set('mcp_servers', { opentv: { url: endpoint.href, timeout: DEFAULT_MCP_TOOL_TIMEOUT_SEC } });
+  config.set('mcp_servers', { opentv: { url: endpoint.href, ...turnHeaders(url), timeout: DEFAULT_MCP_TOOL_TIMEOUT_SEC } });
   const home = await mkdtemp(join(profiles, 'opentv-'));
   const cleanup = async () => {
     if (await present(root, true) && await present(profiles, true)) {

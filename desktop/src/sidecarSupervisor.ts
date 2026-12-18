@@ -101,11 +101,11 @@ export function superviseSidecar(manager: Manager, events: {
       pending = launch('retry');
       return pending;
     },
-    stop() {
+    async stop() {
       shutdown.abort();
       clearTimeout(timer);
       current = undefined;
-      return manager.stop();
+      await manager.stop();
     },
   };
 }

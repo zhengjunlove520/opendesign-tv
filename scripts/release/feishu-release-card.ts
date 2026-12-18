@@ -1,9 +1,12 @@
 import { createHmac } from 'node:crypto';
+import { BRAND, resolveGitHubRepository } from '../../shared/brand.ts';
 import { platforms, type Manifest } from './manifest.ts';
 
 // Reject the whole item before editing identifiers or shortening the text. A
 // match inside a Markdown destination must never leave a partial internal URL.
-const internalDomain = /(?<![\w.-])(?:[\w-]+\.)*(?:powerformer\.net|linear\.app)(?![\w.-])/i;
+// Cover bare hostnames as well as Markdown destinations without enumerating
+// private service domains in the public repository.
+const privateLink = /(?<![\w.-])(?:[\w-]+\.)*(?:[\w-]+\.(?:net|space|invalid)|linear\.app)(?![\w-]|\.[\w-])/i;
 const githubEngineering = /\bgithub\.com\/[\w.-]+\/[\w.-]+\/(?:pulls?|issues|commits?|compare|runs|actions)\b/i;
 
 const publicUrl = /(https?:\/\/[^\s<>，。！？、]+)/gi;
@@ -11,7 +14,7 @@ const publicUrl = /(https?:\/\/[^\s<>，。！？、]+)/gi;
 function removeReferences(text: string) {
   return text
     .replace(/(?<![\w-])(?:OPEND|OPENTV|TV|BUG)-\d+\b/gi, '')
-    .replace(/\bPR\s*#?\d+\b|\b(?:Actions\s+)?run\s*(?:#\d+|\d{5,})\b/gi, '')
+    .replace(/\bPR\s*#?\d+\b|\bActions\s+run\s*#?\d+\b|\brun(?:\s*#\d+|\s+\d{5,})\b/gi, '')
     .replace(/(?<![\w#])#(\d+)\b/g, (token, digits: string, offset: number, line: string) => {
       // Six/eight digit colors and numbered tracks or shots are user-facing.
       if ([6, 8].includes(digits.length) || /(?:轨道|镜头|场景|track|shot|scene|颜色|背景色)\s*$/i.test(line.slice(0, offset))) return token;
@@ -20,14 +23,14 @@ function removeReferences(text: string) {
     .replace(/(?:\bcommit\s+)?(?<!#)\b([\da-f]{40}|[\da-f]{7,12})\b/gi, (token, hex: string) => {
       // Abbreviations must contain both a digit and a letter to distinguish
       // them from numbers, dates and words like "defaced".
-      return hex.length === 40 || (/\d/.test(hex) && /[a-f]/i.test(hex)) ? '' : token;
+      return /^commit\s/i.test(token) || hex.length === 40 || (/\d/.test(hex) && /[a-f]/i.test(hex)) ? '' : token;
     })
     .replace(/\*\*\s*\*\*|`\s*`/g, '')
     .replace(/\(\s*\)|（\s*）/g, '');
 }
 
 function cleanItem(text: string) {
-  if (internalDomain.test(text) || githubEngineering.test(text)) return '';
+  if (privateLink.test(text) || githubEngineering.test(text)) return '';
   const label = text
     .replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?\/?>/gi, '')
     .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1');
@@ -50,7 +53,7 @@ function withoutCodeBlocks(body: string) {
   }).join('\n');
 }
 
-function releaseItems(notes: string) {
+function releaseItems(notes: string, requireSummary: boolean) {
   const body = withoutCodeBlocks(notes);
   const summary = /<!--\s*feishu-summary\s*-->([\s\S]*?)<!--\s*\/feishu-summary\s*-->/.exec(body);
   const bullet = /^\s*(?:[-*+]|\d+[.)])\s+(.+)/;
@@ -59,6 +62,7 @@ function releaseItems(notes: string) {
     if (curated.length) return curated;
   }
 
+  if (requireSummary) throw new Error('Missing or empty feishu-summary in stable release notes');
   const chinese: string[] = [];
   const english: string[] = [];
   let section: string[] | undefined;
@@ -82,8 +86,8 @@ function releaseItems(notes: string) {
 
 const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 
-function highlights(body: string, releaseUrl: string) {
-  const items = releaseItems(body);
+export function highlights(body: string, releaseUrl: string, requireSummary = false) {
+  const items = releaseItems(body, requireSummary);
   let truncated = items.length > 6;
   const lines = items.slice(0, 6).map(item => {
     // Remove inline formatting before truncation so it cannot span other bullets.
@@ -101,24 +105,33 @@ function highlights(body: string, releaseUrl: string) {
     prefix = prefix.trimEnd();
     return prefix ? '- ' + prefix + '…' : '';
   }).filter(Boolean);
-  if (truncated || !lines.length) lines.push(`[查看完整说明](${releaseUrl})`);
+  if (requireSummary && !lines.length) throw new Error('No displayable feishu-summary items');
+  if (requireSummary || truncated || !lines.length) lines.push(`[查看完整说明](${releaseUrl})`);
   return ['**本次更新**', ...lines].join('\n');
 }
 
-export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null, rollbackFrom?: string) {
+export function buildCard(
+  manifest: Manifest, synced: boolean, body: string | null = null, rollbackFrom?: string, mirrorBase?: string,
+  env: NodeJS.ProcessEnv = {},
+) {
   const { version, tag, channel, files } = manifest;
   const test = channel === 'test';
-  const title = rollbackFrom ? 'OpenDesign TV ' + channel + ' 已回滚 ' + rollbackFrom + ' → ' + version : `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
-  const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
+  const title = rollbackFrom
+    ? `${BRAND.displayName} ${channel} 已回滚 ${rollbackFrom} → ${version}`
+    : `${BRAND.displayName} v${version}${test ? ' 测试版' : ''} 已发布`;
+  const releases = `https://github.com/${resolveGitHubRepository(env)}/releases`;
   const releaseUrl = `${releases}/tag/${tag}`;
-  const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
+  const base = mirrorBase?.trim();
+  const mirror = base && /^https:\/\/[\w.-]+(?:\/[\w.-]+)*\/?$/.test(base)
+    ? `${base.replace(/\/$/, '')}/${test ? 'prerelease' : 'stable'}/${version}` : undefined;
+  if (base && !mirror) console.warn('Invalid OPENTV_MIRROR_URL. Omitting mirror links.');
   const markdown = (content: string) => ({ tag: 'markdown', content });
   const mirrors: string[] = [];
   const buttons = platforms.flatMap(({ id, label }) => {
     const file = files.find(f => f.platform === id);
     if (!file) return [];
     const url = synced ? file.url : `${releases}/download/${tag}/${file.name}`;
-    mirrors.push(`[${label}](${mirror}/${file.name})`);
+    if (mirror) mirrors.push(`[${label}](${mirror}/${file.name})`);
     return {
       tag: 'button', text: { tag: 'plain_text', content: label },
       type: id === 'mac-arm64' ? 'primary_filled' : 'default', width: 'fill',
@@ -140,7 +153,7 @@ export function buildCard(manifest: Manifest, synced: boolean, body: string | nu
           ...buttons,
           ...(test ? [markdown('支持自动更新的测试版仅接收测试渠道更新。旧版请手动安装一次。')] : []),
           {
-            ...markdown(`内网镜像下载 ${mirrors.join(' · ')}`),
+            ...markdown((mirror ? '内网镜像下载 ' : '') + mirrors.join(' · ')),
             text_size: 'notation',
           },
         ],

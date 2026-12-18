@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 
@@ -98,7 +99,7 @@ export function generateLicenses(desktop) {
   }
   if (!licenses.size) throw new Error('No production licenses found');
   const sections = [
-    'OpenDesign TV desktop — third-party npm licenses',
+    BRAND.displayName + ' desktop — third-party npm licenses',
     'Proprietary, redistributed with permission (专有，经授权再分发)\n' + [...proprietary].sort().join('\n'),
     ...[...licenses.values()].sort(),
   ];

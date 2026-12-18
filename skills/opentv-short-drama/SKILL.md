@@ -1,9 +1,9 @@
 ---
 name: opentv-short-drama
-description: End-to-end 9:16 vertical AI short drama (短剧) production playbook for OpenDesign TV: premise -> entity extraction & consistency lock -> character sheet -> keyframes -> H3/HappyWan/lipsync/extend clips -> multi-speaker TTS/BGM -> FFmpeg + SRT final.mp4.
+description: End-to-end 9:16 vertical AI short drama (短剧) production playbook for OpenTV: premise -> entity extraction & consistency lock -> character sheet -> keyframes -> H3/HappyWan/lipsync/extend clips -> multi-speaker TTS/BGM -> FFmpeg + SRT final.mp4.
 ---
 
-# OpenDesign TV Short Drama (9:16 竖屏短剧) Playbook
+# OpenTV Short Drama (9:16 竖屏短剧) Playbook
 
 Use this playbook whenever the user asks to produce a live-action style or cinematic vertical short drama (`aspectRatio: '9:16'`, target resolution `1080x1920` or `720x1280`).
 
@@ -11,7 +11,7 @@ Use this playbook whenever the user asks to produce a live-action style or cinem
 
 **Always call `opentv_list_models` first and pick ONLY models with `available: true`.**
 
-- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenDesign TV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenTV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
 - **AtlasCloud BYOK (configured, `available: true`)**: use the 1/10-cost & specialty stack below:
 
 | Stage | Recommended BYOK Model (`budget-10x`) | Standard / Flagship Alternative | Notes |
@@ -25,6 +25,15 @@ Use this playbook whenever the user asks to produce a live-action style or cinem
 | Multi-Speaker TTS (`audio`) | `google/gemini-2.5-flash-tts` ($0.004/req) or `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` ($0.003/req) | `elevenlabs/v4-turbo/text-to-speech` | Assign distinct `voiceId` values from the selected model's `inputContract.capabilities.voices` or omit for its default. Use `Zephyr` and `Puck` only with Gemini. |
 | SFX & BGM (`audio`) | `elevenlabs/sfx-v3/text-to-sound-effects` / `minimax/music-3.0` | `elevenlabs/music-v2.5/text-to-music` | Tag `audioTrackKind: 'bgm'` (auto-ducked 0.25) or `'sfx'` |
 
+### Plan the video input before generating realistic faces
+
+Check the selected video model's portrait restrictions before choosing how to generate characters and frames. Treat missing policy information as unknown. Apply the check to the **final input of each shot**, including hidden references from consistency locks.
+
+- When a direct portrait suffices, prefer an available text-to-image model matching the policy. A fresh, unedited original on the same upstream account and platform is only a candidate. Approval is never guaranteed.
+- For recurring cast, preserve identity and scene anchors. An edited frame, upscale or extracted still cannot inherit the original's candidate status. In automatic mode choose a compatible video route for those inputs before paying for the images. Keep the user's budget, duration, sound and framing. If no compatible route is known, explain the trade-off.
+- Review the connected frames and any portrait warnings before submitting a batch. Apply portrait restrictions only when the input contains realistic faces. Respect explicitly selected models and ask before changing the plan. Try one representative planned shot within the authorized scope, verify the result and then continue.
+- Stop the affected route on confirmed policy rejection. For pending orders check the original job and recover it. Never submit a duplicate or assume a moderation failure.
+
 ## 2. Short Drama Production Discipline
 
 1. **3-Second Viral Hook (`rhythm-hook-3s`)**: Shot 1 must open with immediate visual/emotional stakes and a sharp opening line.
@@ -33,7 +42,7 @@ Use this playbook whenever the user asks to produce a live-action style or cinem
    - Run `opentv_extract_entities` on the premise/script first (`createCharacterNodes: true`) to generate `StoryEntity` records with fixed `voiceId`s and turnaround reference images.
    - Enable `consistencyLock` (`locked: true`) on the canvas so every shot keyframe and Ref2V clip automatically inherits character descriptions and reference images.
 4. **A/B Branching & Take History**:
-   - Compare `minimax/h3-developer` vs `alibaba/happywan` on pivotal shots using A/B sibling `video` nodes wired to the same keyframe `image`.
+   - Only when the user requests and budgets a comparison, compare `minimax/h3-developer` vs `alibaba/happywan` on pivotal shots using A/B sibling `video` nodes wired to the same keyframe `image`.
    - Iterate prompts freely: every re-run saves a new entry in `takeHistory` (`v1 / v2`) so you can roll back anytime.
 5. **Lip-Sync + Multi-Track Audio + SRT Subtitles**:
    - For close-up speaking shots, chain `shot-video` + `vo-audio` into a `video` node with `mode: 'lipsync'` (`veed/lipsync`).

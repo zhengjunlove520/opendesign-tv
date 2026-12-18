@@ -1,0 +1,73 @@
+name: Update contributor avatars
+
+on:
+  schedule:
+    - cron: '17 0 * * *' # 08:17 Asia/Shanghai
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/contributor-avatars.yml
+      - .github/scripts/contributor-avatars.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: readme-contributors
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository_id == '1496612577' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Require the exact main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: List contributors
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/contributors?per_page=100" > "$RUNNER_TEMP/contributors.json"
+
+      - name: Build the avatar grid
+        run: node --experimental-strip-types .github/scripts/contributor-avatars.ts "$RUNNER_TEMP/contributors.json" "$RUNNER_TEMP/contributors.svg"
+
+      - name: Publish changed artwork to the dedicated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch=readme-contributors
+          cd "$(mktemp -d)"
+          git init -q -b "$branch"
+          git config credential.helper '!gh auth git-credential'
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          remote=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [[ -n "$remote" ]]; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+            git update-ref HEAD FETCH_HEAD
+            git read-tree HEAD
+          fi
+          cp "$RUNNER_TEMP/contributors.svg" contributors.svg
+          git add -- contributors.svg
+          if git diff --cached --quiet; then
+            echo "Contributor avatars are unchanged."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "docs: refresh contributor avatars"
+          git push origin "HEAD:refs/heads/$branch"

@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
@@ -132,7 +133,7 @@ export function AgentManagerPanel() {
           <div className="otv-form-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
               <AgentAvatar agentId="opentv-native" size="sm" />
-              <strong>{locale === 'zh-CN' ? 'OpenDesign TV 内置创作 Agent' : 'OpenDesign TV Native Creative Agent'}</strong>
+              <strong>{locale === 'zh-CN' ? `${BRAND.displayName} 内置创作 Agent` : `${BRAND.displayName} Native Creative Agent`}</strong>
             </div>
             <span className="otv-badge otv-badge-success">Built-in</span>
           </div>

@@ -8,7 +8,7 @@ import { settingsNavFor } from '../web/src/i18n/settings-nav.ts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
   appInfo, appUpdates, bindHost, createStandaloneHost, diagnostics, external, folder, getHost, menu,
-  nativeCanvasFlush, nativeLocale, nativeTheme, projectShortcuts, titleBar, windowControls,
+  nativeCanvasFlush, nativeLocale, nativeTheme, projectShortcuts, relaunchAndReturn, titleBar, windowControls,
 } from '../web/src/host.ts';
 
 test('web exposes no desktop capabilities, even with a misleading UA', async () => {
@@ -101,6 +101,37 @@ test('update checks require a desktop preload and forward only checking state', 
   assert.deepEqual(await host.invoke(appUpdates, 'checkForUpdates'), {
     ok: false, error: { code: 'EXEC_FAILED', message: 'Native call failed' },
   });
+});
+
+test('ready updates forward only a valid version and bounded actions', async () => {
+  const calls: unknown[][] = [];
+  const states: unknown[] = [];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    checkForUpdates: async () => {},
+    subscribeUpdateReady(callback) {
+      for (const value of [
+        { version: '0.1.3', dismissed: false }, { version: '0.1.3' }, { version: '/Users/alice', dismissed: true },
+        { version: '0.1.4-test.3', dismissed: true }, null,
+      ]) callback(value);
+      return () => states.push('unsubscribed');
+    },
+    updateReadyAction: async (...args) => { calls.push(args); },
+  } });
+  const caps = await host.capabilities();
+  assert.deepEqual(caps.find(cap => cap.name === 'opentv.updates')?.events, ['ready']);
+  host.subscribe(appUpdates, 'ready', value => states.push(value))();
+  assert.deepEqual(states, [
+    { version: '0.1.3', dismissed: false }, null, null, { version: '0.1.4-test.3', dismissed: true }, null, 'unsubscribed',
+  ]);
+  assert.deepEqual(await host.invoke(appUpdates, 'readyAction', { action: 'restart', version: '0.1.3', source: 'settings' }), { ok: true, data: null });
+  for (const params of [{ action: 'install', version: '0.1.3' }, { action: 'later' }, { action: 'later', version: '0.1.3', source: 'menu' }]) {
+    assert.equal((await host.invoke(appUpdates, 'readyAction', params)).ok, false);
+  }
+  assert.deepEqual(calls, [['restart', '0.1.3', 'settings']]);
+  // Older preloads without the ready bridge keep the check-only capability.
+  const legacy = createStandaloneHost({ __OPENTV_DESKTOP__: { checkForUpdates: async () => {} } });
+  assert.equal((await legacy.invoke(appUpdates, 'readyAction', { action: 'later', version: '0.1.3' })).ok, false);
+  legacy.subscribe(appUpdates, 'ready', () => assert.fail())();
 });
 
 test('legacy picker, cancellation, partial preloads and IPC failures degrade independently', async () => {
@@ -206,4 +237,73 @@ test('Windows Settings can open only the native logs directory through the diagn
   assert.deepEqual(opened, [[]]);
   const settings = await readFile(new URL('../web/src/components/settings/SettingsCenter.tsx', import.meta.url), 'utf8');
   assert.match(settings, /host\.invoke\(diagnostics, 'openLogs'\)/);
+});
+
+test('a cancelled permission relaunch clears the return-to-settings marker', async () => {
+  for (const [approved, kept] of [[true, 'openskydive-settings'], [false, null], [undefined, null]] as const) {
+    const items = new Map<string, string>();
+    const storage = { setItem: (key: string, value: string) => items.set(key, value), removeItem: (key: string) => items.delete(key) };
+    const seen: (string | undefined)[] = [];
+    const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+      platform: 'darwin', getNativePermissions: async () => ({}) as never,
+      relaunchApp: async () => { seen.push(items.get('otv_relaunch_return')); return approved; },
+    } });
+    await relaunchAndReturn(host, () => storage, 'openskydive-settings');
+    // The marker exists before an approved relaunch can exit the app.
+    assert.deepEqual(seen, ['openskydive-settings']);
+    assert.equal(items.get('otv_relaunch_return') ?? null, kept, String(approved));
+  }
+  await relaunchAndReturn(createStandaloneHost(), () => { throw new Error('storage disabled'); }, 'openskydive-settings');
+  const items = new Map<string, string>();
+  const storage = { setItem: (key: string, value: string) => items.set(key, value), removeItem: (key: string) => items.delete(key) };
+  const saving = Promise.withResolvers<boolean>();
+  const replies = [saving.promise, Promise.resolve(false)];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    platform: 'darwin', getNativePermissions: async () => ({}) as never, relaunchApp: () => replies.shift()!,
+  } });
+  const first = relaunchAndReturn(host, () => storage, 'openskydive-settings');
+  await relaunchAndReturn(host, () => storage, 'openskydive-settings');
+  saving.resolve(true);
+  await first;
+  assert.equal(items.get('otv_relaunch_return'), 'openskydive-settings');
+  const settings = await readFile(new URL('../web/src/components/settings/OpenSkydiveSettingsSection.tsx', import.meta.url), 'utf8');
+  assert.match(settings, /relaunchAndReturn\(host, /);
+  assert.doesNotMatch(settings, /otv_relaunch_return/);
+});
+
+test('desktop updates retain the exhausted badge and expose only bounded download feedback', () => {
+  const states: unknown[] = [];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    checkForUpdates: async () => {},
+    subscribeUpdateStatus(callback) {
+      for (const value of [{ percent: 35 }, { failure: 'disk', message: 'private' }, { percent: 101 }, { failure: 'private' }]) callback(value);
+      return () => {};
+    },
+    subscribeUpdateReady(callback) {
+      callback({ version: '0.1.4', dismissed: true, exhausted: true });
+      return () => {};
+    },
+    updateReadyAction: async () => {},
+  } });
+  host.subscribe(appUpdates, 'ready', value => states.push(value))();
+  host.subscribe(appUpdates, 'status', value => states.push(value))();
+  assert.deepEqual(states, [
+    { version: '0.1.4', dismissed: true, exhausted: true }, { percent: 35 }, { failure: 'disk' }, null, null,
+  ]);
+});
+
+test('unknown update status locales fall back to the English dictionary', async () => {
+  const { updateStatusFor } = await import('../web/src/i18n/updateStatus.ts');
+  assert.equal(updateStatusFor('fr-FR'), updateStatusFor('en-US'));
+  assert.notEqual(updateStatusFor('ja-JP'), updateStatusFor('en-US'));
+});
+
+test('desktop page zoom follows changes without scaling the legacy inset twice', () => {
+  let zoom = 1;
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'darwin', insetLeft: 76, pageZoom: () => zoom } });
+  assert.equal(host.insets?.paddingLeft, 76);
+  zoom = 0.5;
+  assert.equal(host.insets?.paddingLeft, 152);
+  zoom = 1;
+  assert.equal(host.insets?.paddingLeft, 76);
 });

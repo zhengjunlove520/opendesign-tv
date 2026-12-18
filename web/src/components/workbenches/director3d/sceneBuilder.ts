@@ -1,3 +1,4 @@
+import { ACTOR_SWATCH_COLORS } from '../../../utils/stage3dActors.ts';
 import * as THREE from 'three';
 import type {
   Stage3DActor,
@@ -36,15 +37,6 @@ export const ASPECT_RATIO_OPTIONS: Array<{
   { value: '9:16', label: '9:16', ratio: 9 / 16 },
   { value: '1:1', label: '1:1', ratio: 1 },
   { value: '2.39:1', label: '2.39:1', ratio: 2.39 },
-];
-
-export const ACTOR_SWATCH_COLORS = [
-  '#22d3ee',
-  '#fb7185',
-  '#f5b942',
-  '#a78bfa',
-  '#34d399',
-  '#fb923c',
 ];
 
 export const PROP_SWATCH_COLORS = [

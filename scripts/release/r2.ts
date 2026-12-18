@@ -1,12 +1,22 @@
+import { BRAND } from '../../shared/brand.ts';
 import { spawnSync } from 'node:child_process';
 import { createWriteStream, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { channelObjects, compareVersions, partial, setFloor, type Rollout } from './channel.ts';
-import { sha256, type Manifest } from './manifest.ts';
+import { channelObjects, compareVersions, compatPayloadPairs, partial, setFloor, type Rollout } from './channel.ts';
+import { artifactPrefixes, sha256, sums, type Manifest } from './manifest.ts';
+import { retryPublic } from './verify-public.ts';
 
 const testInstallScriptPath = fileURLToPath(new URL('./install-test-mac.sh', import.meta.url));
+
+export function renderTestInstaller(teamId: string | undefined) {
+  if (!teamId || !/^[A-Z0-9]{10}$/.test(teamId)) throw new Error('Missing or invalid APPLE_TEAM_ID');
+  return readFileSync(testInstallScriptPath, 'utf8')
+    .replace('__APPLE_TEAM_ID__', teamId)
+    .replaceAll('__ARTIFACT_PREFIXES__', artifactPrefixes().join('|'))
+    .replaceAll('__DISPLAY_NAME__', BRAND.displayName);
+}
 
 type Headers = { contentType: string; cacheControl?: string; contentDisposition?: string };
 
@@ -53,24 +63,29 @@ export function r2Store(bucket: string, endpoint: string): Store {
     copy(source, key, headers) {
       aws('copy-object', key, '--copy-source', `${bucket}/${source}`, '--metadata-directive', 'REPLACE', ...metadata(headers));
     },
-    async check(url, size) {
-      const response = await fetch(url, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(30_000) });
-      if (!response.ok || Number(response.headers.get('content-length')) !== size) {
-        throw new Error(`Public size check failed for ${url} (HTTP ${response.status})`);
-      }
+    check(url, size) {
+      return retryPublic(url, [2_000, 5_000], async () => {
+        const response = await fetch(url, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(30_000) });
+        if (response.status !== 200 || Number(response.headers.get('content-length')) !== size) {
+          throw new Error(`Public size check failed (HTTP ${response.status})`);
+        }
+      });
     },
   };
 }
 
 export function latestKey(manifest: Manifest) {
-  return `opentv/desktop/${manifest.channel}/latest.json`;
+  return `${BRAND.internal.updateFeedPrefix}/${manifest.channel}/latest.json`;
 }
 
 export function installScriptKey(manifest: Manifest) {
-  return `opentv/desktop/${manifest.channel}/install.sh`;
+  return `${BRAND.internal.updateFeedPrefix}/${manifest.channel}/install.sh`;
 }
 
-export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: Rollout, minVersion?: string) {
+export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: Rollout,
+  minVersion?: string, verifyEvidence?: (promoting: boolean) => void, pendingPromotion?: () => boolean, brandPrefix?: string) {
+  // Check the pin before writing even the first versioned object.
+  const installer = latestRelease && manifest.channel === 'test' ? renderTestInstaller(process.env.APPLE_TEAM_ID) : undefined;
   const previous = join(dir, 'previous');
   const key = latestKey(manifest);
   const etag = latestRelease ? store.get(key, previous) : undefined;
@@ -91,34 +106,63 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
   const newerVersion = currentVersion !== undefined && compareVersions(currentVersion, manifest.version) > 0;
   if (minVersion && partial(percentage)) throw new Error('Set min_version only at full rollout');
   setFloor(manifest, minVersion);
+  // Versioned files cannot be overwritten. Reject invalid candidates before
+  // their first write and recheck Latest after the potentially long upload.
+  const promoting = latestRelease && !newerVersion && (currentVersion !== manifest.version || !!pendingPromotion?.());
+  if (promoting) verifyEvidence?.(true);
+  let checkBackfill = !promoting && manifest.channel === 'stable' && !!verifyEvidence;
   for (const file of manifest.files) {
     const fileKey = new URL(file.url).pathname.slice(1);
     const fileEtag = store.get(fileKey, previous);
     // Multipart ETags guard against concurrent writes but do not identify the bytes.
     if (!fileEtag || await sha256(previous) !== file.sha256) {
       if (fileEtag) throw new Error(`Refusing to overwrite ${fileKey}`);
+      if (checkBackfill) {
+        // A previously published immutable checksum list anchors a repair even
+        // after the Actions record expires. An empty directory has no such pin.
+        const pin = manifest.files.find(item => item.name === sums);
+        if (!pin || !store.get(new URL(pin.url).pathname.slice(1), previous)) verifyEvidence?.(false);
+        else if (await sha256(previous) !== pin.sha256) throw new Error('Refusing to overwrite ' + sums);
+        checkBackfill = false;
+      }
       store.put(fileKey, join(dir, 'files', file.name), fileEtag);
     }
     await store.check(file.url, file.size);
   }
-  if (!latestRelease) return 'Kept newer GitHub release pointers';
-  if (newerVersion) return 'Kept newer latest.json';
-  const objects = channelObjects(manifest, join(dir, 'files'), percentage);
+  // These are immutable versioned objects, even for backfills and feeds-only
+  // rollouts. The release-sync concurrency group serializes all R2 writers.
+  for (const { sourceKey, compatKey, compatUrl, size, sha256: digest } of compatPayloadPairs(manifest, brandPrefix)) {
+    if (store.get(compatKey, previous)) {
+      if (await sha256(previous) !== digest) throw new Error(`Refusing to overwrite ${compatKey}`);
+    } else {
+      store.copy(sourceKey, compatKey, { contentType: 'application/octet-stream', contentDisposition: 'attachment' });
+    }
+    await store.check(compatUrl, size);
+  }
+  if (!latestRelease) return { pointersUpdated: false, status: 'Kept newer GitHub release pointers' };
+  if (newerVersion) return { pointersUpdated: false, status: 'Kept newer latest.json' };
+  const objects = channelObjects(manifest, join(dir, 'files'), percentage, brandPrefix);
+  if (promoting) verifyEvidence?.(true);
   if (partial(percentage)) {
     if (!etag) throw new Error('Staging requires an existing full release');
-    const staged = 'opentv/desktop/' + manifest.channel + '/rollout.json';
+    const staged = BRAND.internal.updateFeedPrefix + '/' + manifest.channel + '/rollout.json';
     const path = join(dir, 'rollout.json');
     writeFileSync(path, JSON.stringify(manifest));
     store.put(staged, path, store.get(staged, previous), { contentType: 'application/json', cacheControl: 'no-cache' });
     writePointers(manifest, objects, dir, store, etag, 'feeds');
-    return 'Staged updater feeds only';
+    return { pointersUpdated: true, status: 'Staged updater feeds only' };
   }
-  writePointers(manifest, objects, dir, store, etag, 'publish');
-  return `Updated ${key}, ${objects.copies.length} downloads and ${objects.feeds.length} updater feeds`;
+  writePointers(manifest, objects, dir, store, etag, 'publish', installer);
+  return {
+    pointersUpdated: true,
+    status: `Updated ${key}, ${objects.copies.length} downloads and ${objects.feeds.length} updater feeds`,
+  };
 }
 
 export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<typeof channelObjects>,
-  dir: string, store: Store, etag: string | undefined, mode: 'publish' | 'rollback' | 'feeds') {
+  dir: string, store: Store, etag: string | undefined, mode: 'publish' | 'rollback' | 'feeds', installer?: string) {
+  // Full promotion through feeds_only also publishes the test installer.
+  if (mode === 'publish' && manifest.channel === 'test') installer ??= renderTestInstaller(process.env.APPLE_TEAM_ID);
   const previous = join(dir, 'previous');
   // Claim the version conditionally before changing any aliases. A partial
   // failure can be repaired by replaying this tag, never by an older tag.
@@ -126,10 +170,12 @@ export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
     store.put(latestKey(manifest), join(dir, 'latest.json'), etag, { contentType: 'application/json', cacheControl: 'no-cache' });
   }
-  if (mode === 'publish' && manifest.channel === 'test') {
+  if (installer && mode === 'publish' && manifest.channel === 'test') {
     const scriptKey = installScriptKey(manifest);
     const scriptEtag = store.get(scriptKey, previous);
-    store.put(scriptKey, testInstallScriptPath, scriptEtag, {
+    const path = join(dir, 'install.sh');
+    writeFileSync(path, installer);
+    store.put(scriptKey, path, scriptEtag, {
       contentType: 'text/x-shellscript; charset=utf-8', cacheControl: 'no-cache',
     });
   }
@@ -143,7 +189,7 @@ export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<
   }
   // Retire the candidate only once both public feeds have been restored.
   if (mode !== 'feeds') {
-    const key = `opentv/desktop/${manifest.channel}/rollout.json`;
+    const key = `${BRAND.internal.updateFeedPrefix}/${manifest.channel}/rollout.json`;
     const rolloutEtag = store.get(key, previous);
     if (rolloutEtag) {
       const path = join(dir, 'rollout.json');

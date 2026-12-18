@@ -1,6 +1,6 @@
 ---
 name: action-choreography-director
-description: Choreograph spatially coherent fight, martial arts, and chase sequences on OpenDesign TV using start/end keyframe pairs, FLUX 3 First-Last Frame or HappyWan I2V, Video Extend, and punchy SFX cues.
+description: Choreograph spatially coherent fight, martial arts, and chase sequences on OpenTV using start/end keyframe pairs, FLUX 3 First-Last Frame or HappyWan I2V, Video Extend, and punchy SFX cues.
 ---
 
 # Action Choreography & First-Last Frame Director (动作调度与首尾帧编排)
@@ -25,7 +25,7 @@ Build readable, physically grounded combat, pursuit, and stunt sequences without
 4. **Impact Foley Layer**:
    - Pair every strike shot with an `audio` node (`audioTrackKind: 'sfx'`, `elevenlabs/sfx-v3/text-to-sound-effects`) describing crisp metallic clangs, fabric whooshes, or footsteps.
 
-## 3. Recommended OpenDesign TV Graph Layout
+## 3. Recommended OpenTV Graph Layout
 
 - `col 0`: Beat breakdown `script` node + character turnaround reference `image`.
 - `col 1`: Paired Start/End keyframe `image` nodes (`google/nano-banana-3/edit` wired from character ref).

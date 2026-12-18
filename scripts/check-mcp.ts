@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { liveRuntimeSession } from '../server/mcp/session.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from '../server/mcp/doctor.ts';
 import {
   DEFAULT_OPENTV_PORT,
@@ -73,7 +74,7 @@ async function main(): Promise<void> {
   const stdio =
     opts.transport === 'http' ? null : await checkStdioMcpTransport(stdioConfig);
   const http =
-    opts.transport === 'stdio' ? null : await checkHttpMcpEndpoint(endpoint);
+    opts.transport === 'stdio' ? null : await checkHttpMcpEndpoint(endpoint, { session: await liveRuntimeSession(runtime) });
   const ok = (stdio ? stdio.ok : true) && (http ? http.ok : true);
 
   console.log(JSON.stringify({ ok, stdio, http }, null, 2));

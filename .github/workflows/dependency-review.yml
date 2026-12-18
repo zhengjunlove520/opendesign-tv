@@ -1,0 +1,74 @@
+name: Dependency review
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    # No path filters: this can become a required check without stranding PRs.
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-review-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Compares the dependency graph of the PR head with its base, so only
+  # newly added or upgraded npm packages and Actions are judged.
+  review:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          # Electron and the packaging toolchain are devDependencies but ship or build the app.
+          fail-on-scopes: runtime, development, unknown
+          show-openssf-scorecard: false
+
+  # Lockfile installs must resolve to registry-signed tarballs. Known advisories
+  # in existing dependencies are reported on a schedule instead of blocking PRs.
+  audit:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    name: audit (${{ matrix.project }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [., desktop, packages/opentv, integrations/dsh]
+    env:
+      PROJECT: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install from the lockfile without lifecycle scripts
+        run: npm --prefix "$PROJECT" ci --ignore-scripts --include=optional --no-audit --no-fund
+      - name: Verify registry signatures and provenance
+        # npm does not retry registry hiccups. Retry only fetch and network errors;
+        # signature or provenance verdicts fail at once.
+        run: |
+          for attempt in 1 2 3; do
+            if out=$(npm --prefix "$PROJECT" audit signatures 2>&1); then echo "$out"; exit 0; fi
+            echo "$out"
+            if [[ $attempt == 3 ]] || ! grep -qE 'code (FETCH_ERROR|E408|E429|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN)' <<< "$out"; then
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+      # Covers every platform's optional packages and pins locked integrity to the signed value.
+      - name: Verify locked tarballs against signed registry metadata
+        run: node --experimental-strip-types scripts/ci/verify-lockfile-signatures.ts "$PROJECT/package-lock.json"
+      - name: Report high-severity advisories
+        if: github.event_name != 'pull_request'
+        run: npm --prefix "$PROJECT" audit --audit-level=high

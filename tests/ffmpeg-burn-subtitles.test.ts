@@ -149,3 +149,29 @@ for (const [name, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
     assert.equal(Number(stdout.trim()), 2.75);
   });
 }
+
+test('editor styles burn independently as yellow, white bar and transparent cinema', { skip: !canBurn }, async () => {
+  const movie = await render('styles', { burnSubtitles: true, subtitles: [
+    { startSec: 0, endSec: 0.8, text: '有人在敲门', style: 'vivid' },
+    { startSec: 0.8, endSec: 1.6, text: '有人在敲门', style: 'classic' },
+    { startSec: 1.6, endSec: 2.4, text: '有人在敲门', style: 'cinema' },
+  ] });
+  const counts = [];
+  for (const t of ['0.4', '1.2', '2.0']) {
+    const { stdout } = await exec(ffmpeg, ['-v', 'error', '-ss', t, '-i', movie, '-frames:v', '1',
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], { encoding: 'buffer' });
+    let yellow = 0, white = 0, black = 0;
+    for (let i = 0; i < stdout.length; i += 3) {
+      const r = stdout[i], g = stdout[i + 1], b = stdout[i + 2];
+      if (r > 180 && g > 150 && b < 130) yellow++;
+      if (Math.min(r, g, b) > 200) white++;
+      if (Math.max(r, g, b) < 75) black++;
+      if (r > 180 || r < 75) assert.ok(i / 3 / width > height * 0.75 && i / 3 / width < height * 0.96);
+    }
+    counts.push({ yellow, white, black });
+  }
+  const [vivid, classic, cinema] = counts;
+  assert.ok(vivid.yellow > 40 && vivid.black > 300, JSON.stringify(counts));
+  assert.ok(classic.white > 50 && cinema.white > 50 && !classic.yellow && !cinema.yellow, JSON.stringify(counts));
+  assert.ok(classic.black > cinema.black + 300, JSON.stringify(counts));
+});

@@ -20,9 +20,15 @@ export function studioTurnEndpoint(raw?: string): URL | undefined {
 // A Studio-launched CLI may use its preinstalled stdio launcher. Forward to
 // the owning Studio process so it checks the live turn before every tool.
 // A stale binding must never start a separate, unrestricted local executor.
-export async function startTurnBridge(url: URL, desktop?: { check(): Promise<void>; message: string }): Promise<void> {
+export async function startTurnBridge(url: URL, { desktop, token = desktop?.token, dshPanel }: {
+  desktop?: { token?: string; check(): Promise<void>; message: string };
+  token?: string;
+  dshPanel?: boolean;
+}): Promise<void> {
   const stdio = new StdioServerTransport();
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  if (dshPanel) headers['X-OpenTV-Host'] = 'dsh';
+  if (token) headers.Authorization = 'Bearer ' + token;
   const pending = new Set<Promise<void>>();
   let ready = Promise.resolve();
   let unavailable = false;

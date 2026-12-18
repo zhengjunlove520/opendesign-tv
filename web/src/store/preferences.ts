@@ -7,6 +7,7 @@ import {
 export const storagePrefix = `od.${manifest.name}.v${manifest.od.storage.schemaVersion}.`;
 
 export interface Preferences {
+  hasStoredData?(): boolean;
   get(key: string): string | null;
   set(key: string, value: string): void;
 }
@@ -23,14 +24,14 @@ function legacyCandidateKeys(key: string): string[] {
   return candidates;
 }
 
-export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): Preferences {
+export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & { length?: number }): Preferences {
   const physical = (key: string) => storagePrefix + key;
   // Keep user and workspace identifiers out of physical storage keys. Read the
   // current record on each write so another tab's drafts are preserved.
   const draftRecord = physical('homeDrafts');
   function readDrafts() {
     const drafts = new Map<string, string>();
-    const saved = (storage ?? localStorage).getItem(draftRecord);
+    const saved = getStorage().getItem(draftRecord);
     if (saved) {
       try {
         for (const entry of JSON.parse(saved)) {
@@ -44,10 +45,21 @@ export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' |
     }
     return drafts;
   }
+  function getStorage() {
+    return storage ?? localStorage;
+  }
   return {
+    hasStoredData() {
+      try {
+        return Boolean(getStorage().length);
+      } catch {
+        // fail-open: the native profile snapshot is still available.
+        return false;
+      }
+    },
     get(key) {
       if (key.startsWith('homeDraft.')) return readDrafts().get(key) ?? null;
-      const target = storage ?? localStorage;
+      const target = getStorage();
       const value = target.getItem(physical(key));
       if (value !== null) return value;
       for (const legacy of legacyCandidateKeys(key)) {
@@ -65,7 +77,7 @@ export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' |
       return null;
     },
     set(key, value) {
-      const target = storage ?? localStorage;
+      const target = getStorage();
       if (!key.startsWith('homeDraft.')) return target.setItem(physical(key), value);
       const drafts = readDrafts();
       if (value) drafts.set(key, value);

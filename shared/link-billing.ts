@@ -1,3 +1,4 @@
+import { testEndpoints } from './test-endpoints.ts';
 import { API_ENDPOINTS, API_ENV, endpoints, isOpenDesignWebUrl } from './api-environment.ts';
 
 export interface LinkBilling {
@@ -30,9 +31,9 @@ export const AMR_PROFILE_ENDPOINTS: Record<AmrProfileName, AmrProfileEndpoints> 
   },
   'feature-test': {
     profileName: 'feature-test',
-    apiUrl: 'https://amr-feature-api.powerformer.net',
-    linkUrl: 'https://amr-feature-link.powerformer.net',
-    loginUrl: 'https://amr-feature.powerformer.net/login',
+    apiUrl: testEndpoints.featureApi,
+    linkUrl: testEndpoints.featureLink,
+    loginUrl: testEndpoints.featureWeb + '/login',
   },
 };
 

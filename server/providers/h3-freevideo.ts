@@ -47,11 +47,13 @@ export async function launchFreeVideo(
     'systemroot', 'windir', 'comspec', 'systemdrive', 'path', 'pathext', 'temp', 'tmp',
     'username', 'userprofile', 'homedrive', 'homepath', 'appdata', 'localappdata',
     'programdata', 'programfiles', 'programfiles(x86)', 'programw6432', 'public',
+    'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ssl_cert_file', 'requests_ca_bundle',
     'processor_architecture', 'number_of_processors', 'cuda_path', 'cuda_visible_devices',
   ]);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.has(key.toLowerCase())));
   if (mirror) env.HF_ENDPOINT = 'https://hf-mirror.com';
-  const child = spawnManaged(file, [], { cwd: dir, stdio: 'ignore', env });
+  // Users must complete Install & launch in the FreeVideo GUI.
+  const child = spawnManaged(file, [], { cwd: dir, stdio: 'ignore', env, windowsHide: false });
   await once(child, 'spawn');
   return child;
 }

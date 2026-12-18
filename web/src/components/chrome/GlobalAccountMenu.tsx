@@ -397,6 +397,7 @@ export function GlobalAccountMenu() {
                 <Button
                   type="button"
                   variant="plain"
+                  data-testid="canvas-menu-signin-btn"
                   className="otv-nav-item"
                   onClick={() => {
                     setMenuOpen(false);

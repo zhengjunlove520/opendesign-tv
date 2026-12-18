@@ -1,4 +1,4 @@
-# OpenDesign TV Roadmap & Implementation Checklist
+# OpenTV Roadmap & Implementation Checklist
 
 ## Stage A — Contracts, Dependencies & Docs (`@architect`)
 - [x] Inspect Node v26 / OpenGame dependency patterns and lock lean dependencies in `package.json`

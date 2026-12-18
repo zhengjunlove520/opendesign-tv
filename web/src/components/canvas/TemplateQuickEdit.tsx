@@ -13,7 +13,8 @@ import type { CanvasNode } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import { focusCanvasNode } from '../drawers/NodeListDrawer';
 import { trackUiClick } from '../../tracking/tracert';
-import './template-quick-edit.css';
+import { LazyStyle } from '../common/LazyStyle';
+import templateQuickEditCss from './template-quick-edit.css?inline';
 
 export function TemplateQuickEdit() {
   const [dismissed, setDismissed] = useState(false);
@@ -44,6 +45,7 @@ export function TemplateQuickEdit() {
   return (
     <div className="otv-quick-edit" role="group" aria-label={zh ? '赛博长安快速修改' : "Quick edit Cyber Chang'an"}
       data-testid="template-quick-edit">
+      <LazyStyle id="template-quick-edit" css={templateQuickEditCss} />
       <span className="otv-quick-edit-title">
         <RiEqualizerLine size={14} aria-hidden="true" />
         {zh ? '快速修改' : 'Quick edit'}

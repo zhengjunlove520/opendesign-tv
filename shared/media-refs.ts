@@ -1,4 +1,6 @@
-import type { AssetRef, CanvasDocument, StoryEntity } from './types.ts';
+import { endpoints } from './api-environment.ts';
+import { hasAnySelectedPreset } from './node-presets.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, StoryEntity } from './types.ts';
 
 export type MediaInputKind = 'image' | 'video' | 'audio';
 
@@ -46,6 +48,40 @@ export function mediaBaseName(relativePath: string): string {
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
+// Community bundles contain placeholders under remote/, not local files. Never
+// treat arbitrary external links or assets owned by another project as downloads.
+export function isTemplateMedia(ref: AssetRef): ref is AssetRef & { url: string; kind: MediaInputKind } {
+  if (ref.sourceProjectId || typeof ref.url !== 'string' || !/^https:\/\//i.test(ref.url)) return false;
+  const pattern = ref.kind === 'image' ? /^remote\/[\w.-]+\.(?:webp|png)$/
+    : ref.kind === 'audio' ? /^remote\/[\w.-]+\.(?:mp3|wav)$/i
+    : ref.kind === 'video' ? /^remote\/[\w.-]+\.mp4$/i : undefined;
+  if (!pattern?.test(ref.relativePath)) return false;
+  if (!URL.canParse(ref.url)) return false;
+  const url = new URL(ref.url);
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
+  if (ref.kind !== 'image' && (url.origin === endpoints.prism || url.origin === endpoints.releases)) return true;
+  return ['libtv-res.liblib.art', 'liblibai-online.liblib.cloud', 'files.tapnow.art',
+    'files.tapnow.media', 'app.tapnow.media'].includes(url.hostname) ||
+    (url.hostname === 'storage.googleapis.com' && url.pathname.startsWith('/tablabs-453508-data-agent/'));
+}
+
+// Leave finished sources in the graph so consumers validate the actual files,
+// never a placeholder for future generation. Explicit generation still runs.
+export function isWorkflowSource(canvas: Pick<CanvasDocument, 'nodes' | 'edges'>, { id, type, data }: CanvasNode) {
+  if (data.status !== 'completed' || data.prompt?.trim() || data.dialogueText?.trim() || data.mode ||
+      data.inputAssets?.length || data.takeHistory?.length || hasAnySelectedPreset(data.presets)) return false;
+  const kind = type === 'editor' ? 'video' : type;
+  const asset = data.outputAssets?.find(ref => ref.kind === kind && ref.relativePath?.trim());
+  if (!asset) return false;
+  const incoming = new Set(canvas.edges.filter(e => e.target === id).map(e => e.source));
+  if (!incoming.size && (type === 'image' || type === 'audio')) return true;
+  if (!isTemplateMedia(asset)) return false;
+  // Some bundles also include disconnected final cuts and promptless clips.
+  if (type === 'editor') return !incoming.size && !data.editorTimeline?.clips?.length;
+  return !canvas.nodes.some(n => incoming.has(n.id) &&
+    (['text', 'script', 'director'].includes(n.type) || (type === 'video' && ['image', 'stage3d'].includes(n.type))));
+}
+
 export function collectCanvasMediaRefs(
   canvas: CanvasDocument | undefined,
   entities?: readonly StoryEntity[],
@@ -69,7 +105,7 @@ export function collectCanvasMediaRefs(
   for (const node of canvas.nodes) {
     if (!node?.data) continue;
     for (const ref of node.data.outputAssets ?? []) {
-      push(ref.kind, ref.relativePath, ref.name);
+      if (!isTemplateMedia(ref)) push(ref.kind, ref.relativePath, ref.name);
     }
     for (const ref of node.data.inputAssets ?? []) {
       push(ref.kind, ref.relativePath, ref.name);

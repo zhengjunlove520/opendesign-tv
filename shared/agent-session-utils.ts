@@ -1,4 +1,28 @@
-import type { AgentSession, AgentTaskSummary } from './types.ts';
+import type { AgentExecutionMode, AgentPermissionMode, AgentSession, AgentTaskSummary } from './types.ts';
+
+export interface CreateSessionInput {
+  textOnlyTarget?: string;
+  returnSessionId?: string;
+  id?: string;
+  title?: string;
+  agentId?: string;
+  modelId?: string;
+  reasoning?: string;
+  mode?: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+  canvasId?: string;
+}
+
+export interface UpdateAgentSessionPatch {
+  localDraft?: AgentSession['localDraft'] | null;
+  title?: string;
+  pinned?: boolean;
+  agentId?: string;
+  modelId?: string;
+  reasoning?: string;
+  mode?: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+}
 
 // Failed first requests are visible for retry, but never authorize forwarding a legacy transcript.
 export function hasTextHistory(session: AgentSession): boolean {
@@ -8,7 +32,9 @@ export function hasTextHistory(session: AgentSession): boolean {
 
 export function summarizeAgentSession(session: AgentSession, projectName?: string): AgentTaskSummary {
   const visibleMessages = session.messages.filter((m) => m.role !== 'tool' && m.role !== 'reasoning');
-  const lastTurnId = visibleMessages.filter((m) => m.role === 'user').at(-1)?.id ?? visibleMessages.at(-1)?.id;
+  // The completed turn is the assistant reply. A later unanswered request is a new result.
+  const lastTurnId = visibleMessages.findLast(m => m.role === 'assistant' || m.role === 'user')?.id
+    ?? visibleMessages.at(-1)?.id;
   return {
     id: session.id,
     projectId: session.projectId,
@@ -23,6 +49,7 @@ export function summarizeAgentSession(session: AgentSession, projectName?: strin
     messageCount: visibleMessages.length,
     ...(session.queuedMessages?.length ? { queuedCount: session.queuedMessages.length } : {}),
     ...(lastTurnId ? { lastTurnId } : {}),
+    ...(lastTurnId && session.readTurnId === lastTurnId ? { readTurnId: lastTurnId } : {}),
     ...(session.turnActivity?.label ? { activeLabel: session.turnActivity.label } : {}),
     updatedAt: session.updatedAt,
     createdAt: session.createdAt,

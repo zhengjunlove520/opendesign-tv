@@ -26,7 +26,8 @@ export async function launchPackaged({ executablePath, args, env, timeout, chrom
   let browser;
   async function close() {
     try {
-      await closePackagedApp(child, browser?.contexts()[0]?.pages()[0], 20_000, executablePath);
+      await closePackagedApp(child, browser?.contexts()[0]?.pages()[0], 20_000, executablePath,
+        { logs: env?.HOME && join(env.HOME, 'Library', 'Logs') });
     } finally {
       await browser?.close();
     }

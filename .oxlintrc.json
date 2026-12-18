@@ -23,6 +23,12 @@
       }
     },
     {
+      "files": ["desktop/src/notificationErrors.ts"],
+      "rules": {
+        "od/no-error-message-match": "off"
+      }
+    },
+    {
       "files": ["desktop/src/sidecar.ts"],
       "rules": {
         "od/no-raw-fetch": "off"

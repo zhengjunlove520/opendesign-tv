@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { registerHooks } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -12,13 +14,13 @@ import { guardRenderer, RendererCrashLoopBreaker } from '../src/rendererGuard.ts
 import { superviseSidecar } from '../src/sidecarSupervisor.ts';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
 
-test('a managed exit notifies once, reuses its fallback port and ignores a requested stop', async t => {
+for (const mode of ['fallback', 'ephemeral']) test(`a managed exit notifies once, reuses its ${mode} port and ignores a requested stop`, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-supervisor-'));
   const busy = createServer((_, res) => res.writeHead(503).end());
   busy.listen(0, '127.0.0.1');
   await once(busy, 'listening');
   const manager = new DesktopSidecarManager({
-    appRoot: root, projectsDir: root, packaged: true, preferredPort: busy.address().port,
+    appRoot: root, projectsDir: root, packaged: true, preferredPort: mode === 'fallback' ? busy.address().port : 0,
   });
   t.after(async () => {
     await manager.stop();
@@ -29,9 +31,9 @@ test('a managed exit notifies once, reuses its fallback port and ignores a reque
   await writeFile(path.join(root, 'server/index.mjs'), `
     import { createServer } from 'node:http';
     process.on('message', () => process.exit(0));
-    createServer((req, res) => res.end(JSON.stringify({ok: req.url === '/api/health?media=0', pid: process.pid})))
+    const server = createServer((req, res) => res.end(JSON.stringify({ok: req.url === '/api/health?media=0', pid: process.pid})))
       .listen(+process.env.PORT, '127.0.0.1', () => {
-        process.send({type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT});
+        process.send({type: 'opentv:ready', url: 'http://127.0.0.1:' + server.address().port});
       });
   `);
   const exits = [];
@@ -228,14 +230,14 @@ test('responsive cancels timers and stale dialogs, a hung reload goes through th
   win.emit('unresponsive');
   t.mock.timers.tick(10_000);
   await settle();
-  webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+  webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 1 });
   assert.deepEqual(trace.slice(1), ['hung', 'guard reload', 'force', 'reload']);
   trace.length = 0;
-  for (const reason of ['killed', 'clean-exit', 'crashed', 'oom', 'launch-failed', 'crashed']) {
+  for (const reason of ['clean-exit', 'killed', 'crashed', 'launch-failed', 'crashed']) {
     webContents.emit('render-process-gone', {}, { reason, exitCode: 1 });
   }
   assert.deepEqual(trace, [
-    { reason: 'crashed', code: 1, paused: false }, { reason: 'oom', code: 1, paused: false },
+    { reason: 'killed', code: 1, paused: false }, { reason: 'crashed', code: 1, paused: false },
     { reason: 'launch-failed', code: 1, paused: true },
   ]);
 });
@@ -327,7 +329,7 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
   await recovery.stop();
 });
 
-async function recoveryFixture(t) {
+async function recoveryFixture(t, prepareStorage, initialUrl) {
   const captured = [];
   const diagnostics = {
     incidentId: 'ABCD-EFGH',
@@ -372,21 +374,25 @@ async function recoveryFixture(t) {
     showErrorBox() { trace.push('error'); },
   };
   const started = { appUrl, managed: true };
-  const manager = { async start() { return started; }, async stop() {}, isRunning: () => true };
+  const manager = {
+    async start() { return started; }, async stop() {}, isRunning: () => true, async healthy() { return true; },
+  };
   const recovery = desktopRecovery({
-    diagnostics, Window, dialogs, manager, locale: () => 'en-US',
+    diagnostics, Window, dialogs, manager, locale: () => 'en-US', prepareStorage,
     shuttingDown: () => false, publish() {}, ready() {},
   });
   t.after(async () => {
     await recovery.stop();
   });
   const save = guardCanvasLeave(win, () => false, async () => { trace.push('discard'); return false; }, { canFlush: recovery.canFlush });
-  await recovery.open(win, save);
+  await recovery.open(win, save, { initialUrl });
   async function fail(service = false) {
     if (service) {
-      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
       manager.start = async () => { throw new Error('offline'); };
+      // Let the exit handler cancel the real probe scheduled by open().
+      // Only the subsequent asynchronous restart backoff uses fake time.
       manager.onUnexpectedExit();
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
       for (const ms of [1000, 2000, 4000]) {
         await settle();
         t.mock.timers.tick(ms);
@@ -437,6 +443,14 @@ for (const fallback of [false, true]) {
   });
 }
 
+test('a renderer-initiated dismissal can emit closed without close and must not leave a dead workspace', async t => {
+  const f = await recoveryFixture(t);
+  const page = await f.fail();
+  page.destroy(); // Simulate the event sequence from window.close() in the recovery renderer.
+  assert.ok(f.win.isDestroyed());
+  assert.deepEqual(f.trace, []);
+});
+
 test('quit skips a dead renderer without waiting for a save timeout', async t => {
   const f = await recoveryFixture(t);
   await f.fail();
@@ -471,6 +485,28 @@ test('a cancelled export after the page closes cannot display a late error', asy
   save.reject(new Error('window closed'));
   await settle();
   assert.ok(!f.trace.includes('error'));
+});
+
+test('only a clean exit skips recovery for a live workspace', async t => {
+  for (const reason of ['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure', 'memory-eviction']) {
+    const f = await recoveryFixture(t);
+    const load = t.mock.method(f.win, 'loadURL');
+    f.win.webContents.emit('render-process-gone', {}, { reason, exitCode: 0 });
+    await settle();
+    assert.equal(load.mock.callCount(), reason === 'clean-exit' ? 0 : 1, reason);
+    assert.deepEqual(f.captured, reason === 'clean-exit' ? [] : [[reason, 0]]);
+  }
+});
+
+test('late kills from destroyed or replaced web contents cannot restart the workspace', async t => {
+  for (const replaced of [false, true]) {
+    const f = await recoveryFixture(t);
+    const old = f.win.webContents;
+    if (replaced) f.win.webContents = { ...old };
+    else old.emit('destroyed');
+    old.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 });
+    assert.deepEqual(f.captured, []);
+  }
 });
 
 test('recoverable renderer failures go to the shared reporter once per crash', async t => {
@@ -581,4 +617,97 @@ test('shutdown recognizes signal exits and allows a delayed exit after SIGKILL',
   await delayed;
   assert.deepEqual(kills, ['SIGTERM', 'SIGKILL']);
   assert.equal(manager.child, null);
+});
+
+test('a failed storage migration offers retry before the new origin can accept edits', async t => {
+  let attempts = 0;
+  const f = await recoveryFixture(t, async () => {
+    if (++attempts === 1) throw new Error('Temporary profile lock');
+  });
+  assert.equal(f.win.url, undefined);
+  f.recovery.reload();
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(f.win.url, f.started.appUrl + '/');
+});
+
+test('a storage retry still consumes the initial project target exactly once', async t => {
+  let attempts = 0, consumed = 0;
+  const f = await recoveryFixture(t, async () => {
+    if (++attempts === 1) throw new Error('Temporary profile lock');
+  }, origin => consumed++ ? origin : origin + '/projects/test-project/canvas');
+  f.recovery.reload();
+  await settle();
+  assert.equal(f.win.url, f.started.appUrl + '/projects/test-project/canvas');
+  assert.equal(consumed, 1);
+});
+
+test('legacy renderer discovery degrades safely when storage hints are unavailable', async t => {
+  const view = 'export class WebContentsView { constructor({webPreferences}) { this.webContents = webPreferences.session.page; } }';
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      return name === 'electron' ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(view) } : next(name, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { migrateRendererStorage } = await import('../src/renderer-storage.ts');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-renderer-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+
+  for (const scenario of ['directory unavailable', 'one unreadable file', 'compacted', 'preferred hidden', 'dated third port']) {
+    await t.test(scenario, async () => {
+      const profile = path.join(root, scenario);
+      const dir = path.join(profile, 'Local Storage', 'leveldb');
+      await mkdir(path.dirname(dir), { recursive: true });
+      if (scenario === 'directory unavailable') {
+        await writeFile(dir, 'not a directory');
+      } else {
+        await mkdir(dir);
+        if (scenario === 'one unreadable file') await mkdir(path.join(dir, '000001.log'));
+        const ports = scenario === 'preferred hidden' ? [41730] : [41730, 49201, 49202];
+        // Only origin keys survive in the synthetic table, without WAL timestamps.
+        await writeFile(path.join(dir, '000002.ldb'), ports.map(p => '_http://127.0.0.1:' + p + '\0').join(''));
+        if (scenario === 'dated third port') {
+          await writeFile(path.join(dir, '000003.log'), 'META:http://127.0.0.1:49202\x0b\x08\x80\x80\x80\x80\x80\x80\x80\x17', 'latin1');
+        }
+      }
+
+      const stores = {
+        41730: { draft: 'old default', setting: 'default only' },
+        49201: { draft: 'new preferred' },
+        49202: { extra: 'other readable file' },
+        36881: {},
+      };
+      if (scenario === 'dated third port') stores[49202].draft = 'dated';
+      let origin;
+      const page = {
+        loadURL(_url, options) { origin = new URL(options.baseURLForDataURL); },
+        executeJavaScript(code) {
+          const store = stores[origin.port];
+          const storage = Object.assign(Object.create({
+            getItem(key) { return this[key] ?? null; },
+            setItem(key, value) { this[key] = value; },
+          }), store);
+          const result = runInNewContext(code, { origin: origin.origin, localStorage: storage });
+          Object.assign(store, storage);
+          return result;
+        },
+        close() {},
+      };
+      const session = {
+        page, storagePath: profile, flushStorageData() {},
+        clearStorageData({ origin }) { stores[new URL(origin).port] = {}; },
+      };
+      await migrateRendererStorage(session, 'http://127.0.0.1:36881', true, 49201);
+      if (scenario === 'dated third port') {
+        assert.equal(stores[36881].draft, 'dated');
+        assert.equal(stores[49201].draft, 'new preferred', 'an undated alternative remains available');
+      } else {
+        assert.equal(stores[36881].draft, 'new preferred');
+      }
+      assert.equal(stores[36881].setting, 'default only');
+      assert.equal(stores[41730].draft, 'old default', 'do not retire an unresolved conflict');
+      if (scenario === 'one unreadable file') assert.equal(stores[36881].extra, 'other readable file');
+    });
+  }
 });

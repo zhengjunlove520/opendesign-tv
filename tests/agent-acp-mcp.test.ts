@@ -1,3 +1,4 @@
+import { BRAND, CURRENT_MAC_HELPER } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -251,16 +252,16 @@ test('buildAcpMcpServers reuses the current runtime instead of PATH node, resolv
   await writeFile(path.join(sourceRoot, 'mcp', 'index.ts'), '// source mcp\n', 'utf8');
   const fakeOldNode = await writeFakeOldNode(fakeNodeDir);
 
-  const fakeMainApp = path.join(dir, 'OpenDesign TV.app', 'Contents', 'MacOS', 'OpenTV');
+  const fakeMainApp = path.join(dir, BRAND.internal.macBundleBaseName + '.app', 'Contents', 'MacOS', 'OpenTV');
   const fakeMacHelper = path.join(
     dir,
-    'OpenDesign TV.app',
+    BRAND.internal.macBundleBaseName + '.app',
     'Contents',
     'Frameworks',
-    'OpenDesign TV Helper.app',
+    CURRENT_MAC_HELPER + '.app',
     'Contents',
     'MacOS',
-    'OpenDesign TV Helper',
+    CURRENT_MAC_HELPER,
   );
   await mkdir(path.dirname(fakeMainApp), { recursive: true });
   await writeFile(fakeMainApp, '', 'utf8');

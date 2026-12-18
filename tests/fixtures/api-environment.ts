@@ -20,11 +20,11 @@ const { resolvePricingPrismEnv } = await import('../../shared/prism-pricing.ts')
 const { PrismTemplateCatalog } = await import('../../server/projects/prism-templates.ts');
 const { SkillStore } = await import('../../server/skills/store.ts');
 const test = expected === 'test';
-const api = test ? 'https://vela-api.powerformer.net' : 'https://amr-api.open-design.ai';
-const link = test ? 'https://vela-link.powerformer.net' : 'https://amr-link.open-design.ai';
-const web = test ? 'https://open-design.powerformer.net' : 'https://open-design.ai';
-const other = test ? 'https://open-design.ai' : 'https://open-design.powerformer.net';
-const go = test ? 'https://corouter.powerformer.net/' : 'https://go.open-design.ai/';
+const api = test ? 'https://api.qa.example.invalid' : 'https://amr-api.open-design.ai';
+const link = test ? 'https://link.qa.example.invalid' : 'https://amr-link.open-design.ai';
+const web = test ? 'https://web.qa.example.invalid' : 'https://open-design.ai';
+const other = test ? 'https://open-design.ai' : 'https://web.qa.example.invalid';
+const go = test ? 'https://go.qa.example.invalid/' : 'https://go.open-design.ai/';
 const candidate = desktopEnvironment?.candidate;
 const { resolveRuntimeStatePath } = await import('../../server/mcp/runtime-path.ts');
 const runtimeDir = build === 'test-feed' ? path.join(os.homedir(), '.opentv', 'desktop-candidate', 'prod')
@@ -69,7 +69,7 @@ if (test) {
     id: 'mock', bundleUrl: 'https://releases.open-design.ai/mock.zip', bundleSha256: '0'.repeat(64),
   }), /untrusted/);
 }
-assert.deepEqual([...origins], [test ? 'https://r.powerformer.net' : 'https://r.open-design.ai']);
+assert.deepEqual([...origins], [test ? 'https://prism.qa.example.invalid' : 'https://r.open-design.ai']);
 
 const skillUrls: string[] = [];
 const skills = new SkillStore({
@@ -137,8 +137,8 @@ await provider.logoutOpenDesign();
 assert.deepEqual(new Set(readFileSync(commands, 'utf8').trim().split('\n')), new Set(['login', 'whoami', 'logout']));
 const before = requests.length;
 for (const extra of [
-  { apiUrl: test ? 'https://amr-api.open-design.ai' : 'https://vela-api.powerformer.net' },
-  { linkBaseUrl: test ? 'https://amr-link.open-design.ai' : 'https://vela-link.powerformer.net' },
+  { apiUrl: test ? 'https://amr-api.open-design.ai' : 'https://api.qa.example.invalid' },
+  { linkBaseUrl: test ? 'https://amr-link.open-design.ai' : 'https://link.qa.example.invalid' },
 ]) {
   save(extra);
   await assert.rejects(provider.getAccountStatus(true), /do not match/);

@@ -1,3 +1,4 @@
+import { BRAND, BRAND_HOST, BRAND_KEYWORDS } from '../../../shared/brand.ts';
 import { pricingLabels } from '../i18n/pricing';
 import { PortalContainer } from '../productRoot';
 import { use, useEffect } from 'react';
@@ -59,64 +60,64 @@ export function useDocumentMeta(): void {
     if (route === 'workspace' && activeProject) {
       if (viewMode === 'storyboard') {
         title = isZh
-          ? `${activeProject.name} · 分镜故事板与多轨成片 — OpenDesign TV`
-          : `${activeProject.name} · Storyboard & Multi-Track Timeline — OpenDesign TV`;
+          ? `${activeProject.name} · 分镜故事板与多轨成片 — ${BRAND.displayName}`
+          : `${activeProject.name} · Storyboard & Multi-Track Timeline — ${BRAND.displayName}`;
         description = isZh
-          ? `正在 OpenDesign TV 分镜故事板编辑《${activeProject.name}》：锁定角色画风一致性、调整多轨配音与字幕，一键合成成品 MP4。`
-          : `Editing ${activeProject.name} in OpenDesign TV Storyboard: character consistency lock, multi-track TTS/BGM timeline, and FFmpeg SRT export.`;
+          ? `正在 ${BRAND.displayName} 分镜故事板编辑《${activeProject.name}》：锁定角色画风一致性、调整多轨配音与字幕，一键合成成品 MP4。`
+          : `Editing ${activeProject.name} in ${BRAND.displayName} Storyboard: character consistency lock, multi-track TTS/BGM timeline, and FFmpeg SRT export.`;
       } else {
         title = isZh
-          ? `${activeProject.name} · 无限画布工作台 — OpenDesign TV`
-          : `${activeProject.name} · Infinite Canvas — OpenDesign TV`;
+          ? `${activeProject.name} · 无限画布工作台 — ${BRAND.displayName}`
+          : `${activeProject.name} · Infinite Canvas — ${BRAND.displayName}`;
         description = isZh
-          ? `正在 OpenDesign TV 无限画布编排《${activeProject.name}》：结合 GPT 6.3 Astra / Codex / Antigravity 与 1/10 成本多模态模型制作短剧与漫剧。`
-          : `Orchestrating ${activeProject.name} on OpenDesign TV Infinite Canvas with reasoning agents and 1/10-cost multimodal video models.`;
+          ? `正在 ${BRAND.displayName} 无限画布编排《${activeProject.name}》：结合 GPT 6.3 Astra / Codex / Antigravity 与 1/10 成本多模态模型制作短剧与漫剧。`
+          : `Orchestrating ${activeProject.name} on ${BRAND.displayName} Infinite Canvas with reasoning agents and 1/10-cost multimodal video models.`;
       }
     } else if (route === 'settings') {
-      title = isZh ? '设置中心 · OpenDesign TV 无限画布视频工作站' : 'Settings · OpenDesign TV AI Video Studio';
+      title = isZh ? `设置中心 · ${BRAND.displayName} 无限画布视频工作站` : `Settings · ${BRAND.displayName} AI Video Studio`;
       description = isZh
-        ? '在 OpenDesign TV 设置中心配置 OpenDesign 云端账号、AtlasCloud / Fal / WaveSpeed 等多模态供应商、本地 Codex / Antigravity / Claude Code Agent 与 MCP 连接。'
-        : 'Configure OpenDesign Cloud sign-in, BYOK multimodal providers (AtlasCloud, Fal, WaveSpeed), local Agents (Codex, Antigravity, Claude Code), and MCP tools in OpenDesign TV.';
+        ? `在 ${BRAND.displayName} 设置中心配置 OpenDesign 云端账号、AtlasCloud / Fal / WaveSpeed 等多模态供应商、本地 Codex / Antigravity / Claude Code Agent 与 MCP 连接。`
+        : `Configure OpenDesign Cloud sign-in, BYOK multimodal providers (AtlasCloud, Fal, WaveSpeed), local Agents (Codex, Antigravity, Claude Code), and MCP tools in ${BRAND.displayName}.`;
     } else {
       const tabTitlesZh: Record<string, string> = {
-        home: 'OpenDesign TV — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Alternative to Higgsfield & LibTV',
-        projects: '全部本地项目 · OpenDesign TV 无限画布视频工作站',
-        assets: '生成历史与素材库 · OpenDesign TV 无限画布视频工作站',
-        mcp: 'Headless MCP 工具与外部 Agent 接入 · OpenDesign TV',
-        plugins: '插件扩展与内置创作技能 · OpenDesign TV',
-        usage: '积分、消耗与 1/10 成本对比统计 · OpenDesign TV',
-        academy: '短剧与漫剧实战学院 · OpenDesign TV',
-        featured: '全部模板 · OpenDesign TV',
-        challenge: '创作者挑战赛与榜单 · OpenDesign TV',
-        skills: '技能广场 · OpenDesign TV',
+        home: `${BRAND.displayName} — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Alternative to Higgsfield & LibTV`,
+        projects: `全部本地项目 · ${BRAND.displayName} 无限画布视频工作站`,
+        assets: `生成历史与素材库 · ${BRAND.displayName} 无限画布视频工作站`,
+        mcp: `Headless MCP 工具与外部 Agent 接入 · ${BRAND.displayName}`,
+        plugins: `插件扩展与内置创作技能 · ${BRAND.displayName}`,
+        usage: `积分、消耗与 1/10 成本对比统计 · ${BRAND.displayName}`,
+        academy: `短剧与漫剧实战学院 · ${BRAND.displayName}`,
+        featured: `全部模板 · ${BRAND.displayName}`,
+        challenge: `创作者挑战赛与榜单 · ${BRAND.displayName}`,
+        skills: `技能广场 · ${BRAND.displayName}`,
       };
       const tabTitlesEn: Record<string, string> = {
-        home: 'OpenDesign TV — Open-Source Alternative to Higgsfield & LibTV · Code-to-Everything AI Video Studio',
-        projects: 'All Local Projects · OpenDesign TV AI Video Studio',
-        assets: 'Assets & Generation History · OpenDesign TV AI Video Studio',
-        mcp: 'Headless MCP Tools & Local Agent Hub · OpenDesign TV',
-        plugins: 'Plugins, Importers & Built-In Director Skills · OpenDesign TV',
-        usage: 'Usage, Cost & 1/10-Cost Savings Analytics · OpenDesign TV',
-        academy: 'Short Drama & Motion Comic Academy · OpenDesign TV',
-        featured: 'All templates · OpenDesign TV',
-        challenge: 'Creator Arena & Challenges · OpenDesign TV',
-        skills: 'Skills · OpenDesign TV',
+        home: `${BRAND.displayName} — Open-Source Alternative to Higgsfield & LibTV · Code-to-Everything AI Video Studio`,
+        projects: `All Local Projects · ${BRAND.displayName} AI Video Studio`,
+        assets: `Assets & Generation History · ${BRAND.displayName} AI Video Studio`,
+        mcp: `Headless MCP Tools & Local Agent Hub · ${BRAND.displayName}`,
+        plugins: `Plugins, Importers & Built-In Director Skills · ${BRAND.displayName}`,
+        usage: `Usage, Cost & 1/10-Cost Savings Analytics · ${BRAND.displayName}`,
+        academy: `Short Drama & Motion Comic Academy · ${BRAND.displayName}`,
+        featured: `All templates · ${BRAND.displayName}`,
+        challenge: `Creator Arena & Challenges · ${BRAND.displayName}`,
+        skills: `Skills · ${BRAND.displayName}`,
       };
       const titles = isZh ? tabTitlesZh : tabTitlesEn;
-      title = homeTab === 'pricing' ? `${pricingLabels[locale]} · OpenDesign TV` : titles[homeTab] ?? titles.home;
+      title = homeTab === 'pricing' ? `${pricingLabels[locale]} · ${BRAND.displayName}` : titles[homeTab] ?? titles.home;
       description = isZh
-        ? 'OpenDesign TV（opendesign.tv）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
-        : 'OpenDesign TV (opendesign.tv) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';
+        ? `${BRAND.displayName}（${BRAND_HOST}）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。`
+        : `${BRAND.displayName} (${BRAND_HOST}) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.`;
     }
 
     const keywords = isZh
-      ? 'OpenDesign TV, OpenTV, opendesign.tv, AI视频创作, AI短剧, AI漫剧, 无限画布, Higgsfield替代, LibTV替代, Higgsfield alternative, LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code'
-      : 'OpenDesign TV, OpenTV, opendesign.tv, AI video studio, AI short drama, motion comic, infinite canvas, open-source Higgsfield alternative, open-source LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity';
+      ? `${BRAND_KEYWORDS}, AI视频创作, AI短剧, AI漫剧, 无限画布, Higgsfield替代, LibTV替代, Higgsfield alternative, LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code`
+      : `${BRAND_KEYWORDS}, AI video studio, AI short drama, motion comic, infinite canvas, open-source Higgsfield alternative, open-source LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity`;
 
     const origin =
       typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin) && !window.location.hostname.startsWith('127.') && window.location.hostname !== 'localhost'
         ? window.location.origin
-        : 'https://opendesign.tv';
+        : BRAND.websiteUrl;
     const ogImageUrl = `${origin}/${isZh ? 'og-image.png' : 'og-image-en.png'}`;
 
     document.title = title;
@@ -160,8 +161,8 @@ export function useDocumentMeta(): void {
       'property',
       'og:image:alt',
       isZh
-        ? 'OpenDesign TV 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示'
-        : 'OpenDesign TV infinite-canvas AI short drama and motion comic production studio',
+        ? `${BRAND.displayName} 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示`
+        : `${BRAND.displayName} infinite-canvas AI short drama and motion comic production studio`,
     );
     upsertMeta('name', 'twitter:title', title);
     upsertMeta('name', 'twitter:description', description);
@@ -170,8 +171,8 @@ export function useDocumentMeta(): void {
       'name',
       'twitter:image:alt',
       isZh
-        ? 'OpenDesign TV 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示'
-        : 'OpenDesign TV infinite-canvas AI short drama and motion comic production studio',
+        ? `${BRAND.displayName} 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示`
+        : `${BRAND.displayName} infinite-canvas AI short drama and motion comic production studio`,
     );
 
     return () => {

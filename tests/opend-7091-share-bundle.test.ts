@@ -9,6 +9,7 @@ import JSZip from 'jszip';
 import { launchBrowser } from './helpers/browser.ts';
 import { type HTTPRequest } from 'puppeteer-core';
 import { createServer } from './fixtures/server.ts';
+import { BRAND } from '../shared/brand.ts';
 import { storagePrefix } from '../web/src/store/preferences.ts';
 import type { CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
@@ -336,11 +337,18 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.equal(enModal.downloadEnabled, true);
     assert.ok(enModal.downloadName.endsWith('.opendesign-tv.zip'));
     assert.equal(enModal.downloadName.includes('/'), false, 'Download filename must sanitize path separators');
-    assert.equal(enModal.downloadText, 'Download .opendesign-tv.zip');
+    assert.equal(enModal.downloadText, 'Download bundle');
+    assert.equal(enModal.modalText.split('.opendesign-tv.zip').length - 1, 1);
+    assert.ok(enModal.modalText.includes('All 2 canvases'));
+    assert.ok(enModal.modalText.includes('Includes prompts and project settings'));
     assert.ok(enModal.modalText.includes('Local paths are automatically stripped'));
-    assert.ok(enModal.modalText.includes('Create → + → Import Bundle (.opendesign-tv.zip)'));
-    assert.ok(enModal.modalText.includes('Projects → Import Bundle (.opendesign-tv.zip)'));
-    assert.match(enModal.modalText, /Agent conversations are excluded/);
+    assert.ok(!enModal.modalText.includes('Drag the bundle'));
+    await page.click('[data-testid="export-import-help"]');
+    await page.waitForSelector('.otv-export-help', { visible: true });
+    const help = await page.$eval('.otv-export-help', el => el.textContent ?? '');
+    assert.ok(help.includes(`Drag the bundle into ${BRAND.displayName} to continue editing.`), help);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.otv-export-help', { hidden: true, timeout: 3000 });
     assert.equal(enModal.bodyLeaksRootDir, false, 'UI must never display or toast local project.rootDir');
 
     const expectDialogFocus = async () => {
@@ -360,6 +368,9 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     // Switch to Video tab inside modal -> Export confirm appears; Escape closes modal
     await page.click('[data-testid="export-tab-video"]');
     await page.waitForSelector('[data-testid="export-confirm"]', { visible: true, timeout: 10_000 });
+    assert.equal(await page.$('[data-testid="export-destination"]'), null);
+    assert.match(await page.$eval('.otv-export-name', el => el.textContent ?? ''), /\.mp4/);
+    assert.match(await page.$eval('.otv-export-specs', el => el.textContent ?? ''), /00:03 · 24 fps · Silent/);
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
     await page.waitForSelector('[data-testid="share-bundle-btn"]:focus', { timeout: 3000 });
@@ -418,26 +429,37 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
 
-    // Empty canvas (0 footage) still lets Share bundle download immediately while video export stays disabled
-    await page.goto(`${urlA}/projects/${project.id}/canvas/${emptyCanvas.id}`, {
-      waitUntil: 'networkidle2',
-      timeout: 20_000,
-    });
-    await page.waitForSelector('[data-testid="share-bundle-btn"]', { visible: true, timeout: 10_000 });
-    await page.click('[data-testid="share-bundle-btn"]');
-    await page.waitForSelector('[data-testid="export-bundle-download"]', { visible: true, timeout: 10_000 });
-    await page.click('[data-testid="export-tab-video"]');
-    const emptyExportDisabled = await page.$eval(
-      '[data-testid="export-confirm"]',
-      (el) => (el as HTMLButtonElement).disabled,
-    );
-    assert.equal(emptyExportDisabled, true, 'Empty canvas video export must remain disabled');
+    // Eligibility follows the current canvas, even when another canvas has media.
+    const draftUrl = `${urlA}/projects/${project.id}/canvas/${emptyCanvas.id}`;
+    await page.goto(draftUrl, { waitUntil: 'networkidle2', timeout: 20_000 });
+    for (const id of ['share-bundle-btn', 'export-settings-btn']) {
+      const button = `[data-testid="${id}"]`;
+      await page.waitForSelector(button + ':disabled', { visible: true, timeout: 3000 });
+      await page.click(button);
+      assert.equal(await page.$('[data-testid="export-modal"]'), null);
+    }
+    await page.setViewport({ width: 520, height: 800 });
+    await page.click('[data-testid="canvas-subbar-more-btn"]');
+    await page.waitForSelector('[data-testid="more-menu-share"][aria-disabled="true"]', { timeout: 3000 });
     await page.keyboard.press('Escape');
-    await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
 
-    // When the filename is disabled, opening Export must still move focus off the canvas.
+    // A text-only draft can be shared via the overflow menu and the toolbar.
+    await serverA.store.addNode(project.id, emptyCanvas.id, { type: 'text', data: { label: 'Draft' } });
+    await page.reload({ waitUntil: 'networkidle2', timeout: 20_000 });
+    await page.waitForSelector('[data-testid="export-settings-btn"]:enabled', { timeout: 5000 });
+    await page.click('[data-testid="canvas-subbar-more-btn"]');
+    await page.waitForSelector('[data-testid="more-menu-share"]', { visible: true });
+    await page.click('[data-testid="more-menu-share"]');
+    await page.waitForSelector('[data-testid="export-bundle-download"]:enabled', { visible: true, timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 });
+    await page.waitForSelector('[data-testid="share-bundle-btn"]:enabled', { visible: true });
     await page.click('[data-testid="export-settings-btn"]');
+    await page.waitForSelector('[data-testid="export-confirm"]:disabled', { visible: true, timeout: 5000 });
+    assert.match(await page.$eval('.otv-export-no-media', el => el.textContent ?? ''), /No images or videos to export/);
     await expectDialogFocus();
+    await page.click('[data-testid="export-tab-bundle"]');
+    await page.waitForSelector('[data-testid="export-bundle-download"]:enabled', { visible: true });
     await page.click('[data-testid="export-modal"] .otv-modal-header button');
     await page.waitForSelector('[data-testid="export-settings-btn"]:focus', { timeout: 3000 });
 
@@ -473,12 +495,27 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
 
     assert.equal(zhModal.clipboardWrites, 0);
     assert.equal(zhModal.title, '导出与分享');
-    assert.equal(zhModal.downloadText, '下载项目包 (.opendesign-tv.zip)');
+    assert.equal(zhModal.downloadText, '下载项目包');
+    assert.equal(zhModal.modalText.split('.opendesign-tv.zip').length - 1, 1);
     assert.ok(zhModal.modalText.includes('自动移除本机路径'));
-    assert.ok(zhModal.modalText.includes('创作 → + → 导入项目包 (.opendesign-tv.zip)'));
-    assert.ok(zhModal.modalText.includes('项目 → 导入项目包 (.opendesign-tv.zip)'));
-    assert.match(zhModal.modalText, /不包含 Agent 历史对话/);
+    assert.ok(zhModal.modalText.includes('全部 2 张画布'));
+    assert.ok(!zhModal.modalText.includes('项目素材'));
     assert.equal(zhModal.bodyLeaksRootDir, false);
+
+    const chatSwitch = '[data-testid="export-bundle-include-sessions"]';
+    const bundleText = () => page.$eval('[data-testid="export-bundle-panel"]', el => el.textContent ?? '');
+    assert.equal(await page.$eval(chatSwitch, el => el.getAttribute('aria-checked')), 'false');
+    const chatWarning = /接收方可查看项目中的对话内容/;
+    assert.doesNotMatch(await bundleText(), chatWarning);
+    await page.click(chatSwitch);
+    await page.waitForSelector(chatSwitch + '[aria-checked="true"]', { timeout: 3000 });
+    assert.match(await bundleText(), chatWarning);
+    await page.click('[data-testid="export-bundle-mode-lightweight"]');
+    assert.equal(await page.$eval(chatSwitch, el => el.getAttribute('aria-checked')), 'true');
+    await page.click(chatSwitch);
+    await page.click('[data-testid="export-bundle-mode-full"]');
+    assert.equal(await page.$eval(chatSwitch, el => el.getAttribute('aria-checked')), 'false');
+    assert.doesNotMatch(await bundleText(), chatWarning);
 
     // 3. Import the actual archive downloaded by the browser into isolated Server B.
     await seedPrivateChats(project);

@@ -1,3 +1,5 @@
+import { BRAND } from '../../shared/brand.ts';
+import { codexBearer, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import type { ChildProcess } from 'node:child_process';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
@@ -28,12 +30,7 @@ import {
   matchSupportedReasoning,
   normalizeOpenTvToolName,
 } from '../../shared/agent-utils.ts';
-import {
-  adoptAgentProcess,
-  agentInvocation,
-  resolveCliBinary,
-  type BuiltinAgentDef,
-} from './discovery.ts';
+import { adoptAgentProcess, agentInvocation, resolveCliBinary, type BuiltinAgentDef } from './discovery.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 const STALE_SESSION_RE =
@@ -254,6 +251,7 @@ const codexCanvasEdits = new Set([
 function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
   if (!url || isPlan) return [];
   return [
+    ...codexBearer(url),
     '-c', `mcp_servers.opentv_session.url=${JSON.stringify(url)}`,
     '-c', `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
   ];
@@ -766,7 +764,7 @@ async function runCodexAppServerTurn(
     void (async () => {
       await emitPhase('connecting', '正在启动 Codex 服务…');
       await request('initialize', {
-        clientInfo: { name: 'opentv_studio', title: 'OpenDesign TV Studio', version: '1.0.0' },
+        clientInfo: { name: 'opentv_studio', title: `${BRAND.displayName} Studio`, version: '1.0.0' },
         capabilities: { experimentalApi: true },
       });
 
@@ -1081,10 +1079,8 @@ export async function runClaudeStreamAdapter(opts: {
   const tempDir = await mkdtemp(path.join(tmpdir(), 'opentv-claude-'));
   const mcpConfigPath = path.join(tempDir, 'mcp.json');
   try {
-    const mcpServersConfig: Record<string, unknown> = effectiveMcpUrl
-      ? { opentv: { type: 'http', url: effectiveMcpUrl } }
-      : {};
-    await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: mcpServersConfig }, null, 2), 'utf8');
+    const mcpServers = effectiveMcpUrl ? { opentv: { type: 'http', url: effectiveMcpUrl, ...turnHeaders(effectiveMcpUrl) } } : {};
+    await writeFile(mcpConfigPath, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
 
     const runOnce = async (resumeId: string | undefined, promptText: string) => {
       const args = [

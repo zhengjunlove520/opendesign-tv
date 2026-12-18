@@ -23,12 +23,12 @@ import { membership } from '@/i18n/membership';
 import { isPaidMultimodalPlan } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
-import { formatUserError } from '@/utils/errorDisplay';
+import { formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
-import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
+import { focusCanvasNode, getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
 import { useNodeRunAvailability } from '../useMissingAccountModel';
 import { NodeActions } from './NodeActions';
@@ -152,6 +152,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const errorMessage = tierFailure
     ? membership[locale].tierFailure
     : mediaLimitMessage(data.errorCode, isZh) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
+  const rejectedInput = isError && !data.errorCode && (nodeType === 'video' || nodeType === 'image') &&
+    !!errorMessage && isContentSafetyError(errorMessage);
+  const hasOpenOrder = useAppStore(s => rejectedInput && nodeType === 'video' &&
+    s.getActiveProject()?.videoOrders?.some(order => order.canvasId === s.activeCanvasId &&
+      order.nodeId === id && (order.status === 'pending' || order.status === 'succeeded')));
   const errorSummary = data.errorCode === 'auth_expired'
     ? isZh ? 'OpenDesign 登录已过期，提示词已保留' : 'OpenDesign session expired (prompt preserved)'
     : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.');
@@ -490,6 +495,27 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
               <span className="otv-node-error-summary">{displayError}</span>
             </div>
+            {rejectedInput && !hasOpenOrder && (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                style={{ alignSelf: 'flex-start' }}
+                data-testid="node-edit-rejected-input"
+                onClick={event => {
+                  event.stopPropagation();
+                  useAppStore.getState().selectNode(id);
+                  focusCanvasNode(id);
+                  requestAnimationFrame(() => {
+                    nodeRootRef.current?.closest('.otv-flow-wrap')?.querySelector<HTMLElement>(
+                      `.otv-param-dock-wrap[data-node-id="${CSS.escape(id)}"] .otv-dock-prompt-rich`,
+                    )?.focus({ preventScroll: true });
+                  });
+                }}
+              >
+                {t.workspace.editRejectedInput}
+              </Button>
+            )}
             {(data.errorCode === 'insufficient_balance' ||
               showTierUpgrade ||
               data.errorCode === 'auth_expired') && (

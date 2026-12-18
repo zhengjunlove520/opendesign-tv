@@ -1,4 +1,7 @@
+import { getHeapStatistics, type HeapInfo } from 'node:v8';
+import type { OpenTvTracker } from './tracking.ts';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
+import { refreshToolPath } from './executables.ts';
 import type { DiagnosticsRecorder } from './diagnostics.ts';
 
 export function parentGone(raw: string | undefined, probe = process.kill): boolean {
@@ -34,10 +37,16 @@ export function watchDesktopParent(close: () => Promise<void>, refresh?: () => v
     });
     process.once('disconnect', shutdown);
   }
-  const pid = process.env.OPENTV_PARENT_PID;
+  const env = process.env;
+  const pid = env.OPENTV_PARENT_PID;
   if (pid) {
-    const check = () => { if (parentGone(pid)) shutdown(); };
-    setInterval(check, 10_000).unref();
+    const check = () => {
+      if (parentGone(pid)) shutdown();
+      // Cached agent snapshots can bypass executable lookup entirely. Reuse
+      // the parent heartbeat for the local Windows registry reader only.
+      else if (!closing) refreshToolPath(env);
+    };
+    setInterval(check, 3_000).unref();
     check();
   }
   return shutdown;
@@ -47,17 +56,37 @@ export function monitorDesktopStalls(
   recorder: DiagnosticsRecorder,
   histogram: Pick<IntervalHistogram, 'enable' | 'disable' | 'reset' | 'max'> = monitorEventLoopDelay({ resolution: 100 }),
 ) {
+  let started = Date.now();
   histogram.enable();
   const timer = setInterval(() => {
     const durationMs = Math.round(histogram.max / 1e6);
+    const ts = new Date(started).toISOString();
+    started = Date.now();
     histogram.reset();
     if (durationMs <= 2_000) return;
     console.warn('[opentv-sidecar] event loop blocked (ms)', durationMs);
-    recorder.record({ scope: 'server_error', code: 'event_loop_stall', durationMs, errorCategory: 'timeout' });
+    recorder.record({ ts, scope: 'server_error', code: 'event_loop_stall', durationMs, errorCategory: 'timeout' });
   }, 30_000);
   timer.unref();
   return () => {
     clearInterval(timer);
     histogram.disable();
   };
+}
+
+export function monitorHeap(
+  tracker: Pick<OpenTvTracker, 'capture' | 'isActive'>, sample = Math.random(),
+  read: () => Pick<HeapInfo, 'used_heap_size' | 'heap_size_limit'> = getHeapStatistics,
+) {
+  if (sample >= 0.05) return () => {};
+  const timer = setInterval(() => {
+    if (!tracker.isActive()) return;
+    const { used_heap_size, heap_size_limit } = read();
+    tracker.capture('daemon-health', {
+      heap_used_bytes: used_heap_size, heap_limit_bytes: heap_size_limit,
+      heap_usage_pct: Math.round(100 * used_heap_size / heap_size_limit),
+    }, { surface: 'desktop' });
+  }, 60_000);
+  timer.unref();
+  return () => clearInterval(timer);
 }

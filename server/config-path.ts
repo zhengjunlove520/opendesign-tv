@@ -44,6 +44,24 @@ export interface ResolveOpenTvConfigPathOptions {
   cwd?: string;
 }
 
+/**
+ * Returns the isolated home directory for candidate/test-channel desktop builds
+ * so their separate OS Keychain service (`OpenTV Test Safe Storage`) never reads
+ * or overwrites stable encrypted credentials in `~/.opentv/`.
+ */
+export function resolveIsolatedDesktopHome(
+  desktopEnv: { candidate?: { home: string }; testChannel?: boolean } | undefined,
+  homedir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (desktopEnv?.candidate?.home) return desktopEnv.candidate.home;
+  if (desktopEnv?.testChannel) {
+    const home = homedir ?? (process.platform === 'win32' ? env.USERPROFILE : env.HOME)?.trim() ?? os.homedir();
+    return path.join(home, '.opentv', 'desktop-candidate', 'prod');
+  }
+  return undefined;
+}
+
 export function resolveOpenTvConfigPath(options: ResolveOpenTvConfigPathOptions = {}): string {
   if (options.candidateHome) {
     return path.join(options.candidateHome, 'config.json');

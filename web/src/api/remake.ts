@@ -20,6 +20,7 @@ import type {
   RemakeShotState,
 } from '@shared/remake-types';
 import { ApiError } from './client';
+import { detectClientSurface, getTrackingRequestHeaders, shouldSuppressServerTracking } from '../tracking/tracert';
 
 export interface CreateRemakeSessionInput {
   videoFile?: File;
@@ -213,11 +214,21 @@ function toApiError(status: number, parsed: unknown): ApiError {
   return new ApiError(message, status, parsed);
 }
 
+function remakeTrackingHeaders(): Record<string, string> {
+  const surface = detectClientSurface();
+  const suppressTracking = shouldSuppressServerTracking();
+  return {
+    ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
+    ...(suppressTracking ? { 'X-OpenTV-DNT': '1' } : getTrackingRequestHeaders()),
+  };
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData || !init?.body ? {} : { 'Content-Type': 'application/json' }),
+      ...remakeTrackingHeaders(),
       ...(init?.headers ?? {}),
     },
   });
@@ -235,6 +246,9 @@ function uploadForm<T>(url: string, form: FormData, onProgress?: (fraction: numb
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
+    for (const [key, value] of Object.entries(remakeTrackingHeaders())) {
+      xhr.setRequestHeader(key, value);
+    }
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && evt.total > 0) onProgress?.(evt.loaded / evt.total);
     };

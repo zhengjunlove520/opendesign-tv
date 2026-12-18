@@ -21,7 +21,7 @@ Prevent character face, wardrobe, and voice drift across multi-shot AI dramas an
    - Request three aligned full-body views (`front view, 3/4 side view, back view, plus neutral expression portrait inset`) in `16:9` or `4:3` ratio.
    - If the user provides an existing photo/drawing, import it via `opentv_import_asset` and wire it into `google/nano-banana-3/edit` (`mode: 'image-to-image'`).
 3. **Voice Casting Map**:
-   - Assign distinct OpenDesign TV TTS voices (`Zephyr`, `Puck`, `Kore`, `Fenrir`) with `google/gemini-2.5-flash-tts` or `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` so every character sounds consistent across episodes.
+   - Assign distinct OpenTV TTS voices (`Zephyr`, `Puck`, `Kore`, `Fenrir`) with `google/gemini-2.5-flash-tts` or `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` so every character sounds consistent across episodes.
 4. **Canvas Consistency Lock**:
    - Register extracted character IDs and shared `stylePrompt` in `canvas.consistencyLock` (`locked: true`), and prepare `minimax/h3-fast/reference-to-video` or `alibaba/happywan/reference-to-video` nodes for hero dialogue shots.
 

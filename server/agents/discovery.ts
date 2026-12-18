@@ -1,6 +1,8 @@
+import { BRAND } from '../../shared/brand.ts';
 import { searchDirs } from '../toolchain.ts';
 import { findBundledCodex } from './windows-codex.ts';
 import { buildExternalAgentEnv } from './environment.ts';
+import { ensureMacOsIsolatedKeychain } from './macos-isolated-keychain.ts';
 import { agentInvocation, type AgentInvocation } from './invocation.ts';
 export { agentInvocation, type AgentInvocation } from './invocation.ts';
 import { spawnManaged as spawn } from '../child-processes.ts';
@@ -9,14 +11,13 @@ import { constants } from 'node:fs';
 import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentDiscoveryKind, AgentModelOption, LocalAgentInfo } from '../../shared/types.ts';
+import type { AgentDiscoveryKind, AgentModelOption, LocalAgentInfo, LocalAgentProbeState } from '../../shared/types.ts';
 import { getOpenTvConfigPath, getProviderService, type CustomAgentConfig } from '../providers/store.ts';
 import { writeJsonAtomic } from '../projects/store.ts';
 
 const DISCOVERY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MEMORY_CACHE_TTL_MS = 10 * 60_000;
 const PROBE_TIMEOUT_MS = 18_000;
-const FAST_PROBE_TIMEOUT_MS = 2_000;
 const ACP_CATALOG_GRACE_MS = 3_500;
 const MAX_NDJSON_BYTES = 4 * 1024 * 1024;
 const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -89,7 +90,7 @@ export const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     defaultModels: ['default', 'deepseek-flash', 'deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat', 'deepseek-v4-pro'],
     description: 'DeepSeek Harness CLI (`dsh --profile headless`) with Cordis plugin & MCP support.',
     website: 'https://github.com/deepseek-ai/dsh',
-    loginHint: 'Set DEEPSEEK_API_KEY in the environment that launches OpenDesign TV',
+    loginHint: `Set DEEPSEEK_API_KEY in the environment that launches ${BRAND.displayName}`,
   },
   {
     id: 'claude',
@@ -532,9 +533,7 @@ export async function resolveCliBinary(bin: string, aliases: string[] = []): Pro
 
   for (const name of names) {
     const envOverride = process.env[`${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_BIN`];
-    if (envOverride && (await isExecutableFile(envOverride))) {
-      return envOverride;
-    }
+    if (envOverride && (await isExecutableFile(envOverride))) return envOverride;
     if (path.isAbsolute(name) && (await isExecutableFile(name))) {
       return name;
     }
@@ -567,12 +566,10 @@ async function resolveCompanionBin(primaryBin: string, companionName: string): P
 // ==================== Probe Parsers & Protocol Probers ====================
 
 function spawnProbe(command: AgentInvocation, cwd?: string) {
+  const env = buildExternalAgentEnv(process.env, undefined, command.spawnOptions?.env);
+  ensureMacOsIsolatedKeychain(env.HOME, { baseEnv: env });
   const child = spawn(command.bin, command.args, {
-    ...command.spawnOptions,
-    env: buildExternalAgentEnv(process.env, undefined, command.spawnOptions?.env),
-    cwd,
-    detached: process.platform !== 'win32',
-    windowsHide: true,
+    ...command.spawnOptions, env, cwd, detached: process.platform !== 'win32', windowsHide: true,
   });
   if (!child.pid) {
     child.once('error', () => {});
@@ -592,22 +589,43 @@ function stopProbe(child: ChildProcess, signal: NodeJS.Signals) {
   }
 }
 
+type SafeExecResult = { ok: boolean; text: string; timedOut?: boolean; aborted?: boolean };
+
 async function safeExec(
   bin: string,
   args: string[],
   timeoutMs = PROBE_TIMEOUT_MS,
-): Promise<{ ok: boolean; text: string }> {
+  signal?: AbortSignal,
+): Promise<SafeExecResult> {
+  if (signal?.aborted) {
+    return { ok: false, text: '', aborted: true };
+  }
   try {
     const command = await agentInvocation(bin, args, { allowShell: true });
+    if (signal?.aborted) {
+      return { ok: false, text: '', aborted: true };
+    }
     return await new Promise((resolve) => {
       const child = spawnProbe(command);
       let failed = false;
-      const terminate = () => {
+      let timedOut = false;
+      let aborted = false;
+      const terminate = (reason?: 'timeout' | 'abort') => {
         if (failed) return;
         failed = true;
+        if (reason === 'timeout') timedOut = true;
+        if (reason === 'abort') aborted = true;
         stopProbe(child, 'SIGKILL');
       };
-      const timer = setTimeout(terminate, timeoutMs);
+      const onAbort = () => terminate('abort');
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }
+      const timer = setTimeout(() => terminate('timeout'), timeoutMs);
       const collect = (stream: NodeJS.ReadableStream) => {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -620,14 +638,20 @@ async function safeExec(
       };
       const stdout = collect(child.stdout);
       const stderr = collect(child.stderr);
-      child.once('error', terminate);
+      child.once('error', () => terminate());
       child.once('close', code => {
         clearTimeout(timer);
-        resolve({ ok: !failed && code === 0, text: `${stdout()}\n${stderr()}`.trim() });
+        signal?.removeEventListener('abort', onAbort);
+        resolve({
+          ok: !failed && code === 0,
+          text: `${stdout()}\n${stderr()}`.trim(),
+          ...(timedOut ? { timedOut: true } : {}),
+          ...(aborted ? { aborted: true } : {}),
+        });
       });
     });
   } catch {
-    return { ok: false, text: '' };
+    return { ok: false, text: '', ...(signal?.aborted ? { aborted: true } : {}) };
   }
 }
 
@@ -937,16 +961,29 @@ type NdjsonProbeContext<T> = {
   fail: (error: Error) => void;
 };
 
+function makeTaggedError(message: string, name: 'AbortError' | 'TimeoutError'): Error {
+  const err = new Error(message);
+  err.name = name;
+  return err;
+}
+
 async function runNdjsonProbe<T>(
   bin: string,
   args: string[] | ((directory: string) => Promise<string[]>),
   timeoutMs: number,
   setup: (ctx: NdjsonProbeContext<T>) => { onMessage: (message: any) => void; onExit?: () => void },
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) {
+    throw makeTaggedError('Agent model discovery cancelled', 'AbortError');
+  }
   const directory = await mkdtemp(path.join(os.tmpdir(), 'opentv-agent-probe-'));
   try {
     const resolvedArgs = typeof args === 'function' ? await args(directory) : args;
     const command = await agentInvocation(bin, resolvedArgs, { allowShell: true });
+    if (signal?.aborted) {
+      throw makeTaggedError('Agent model discovery cancelled', 'AbortError');
+    }
     return await new Promise<T>((resolve, reject) => {
       const child = spawnProbe(command, directory);
       let finished = false;
@@ -957,6 +994,7 @@ async function runNdjsonProbe<T>(
         if (finished) return;
         finished = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         stopProbe(child, 'SIGTERM');
         const force = setTimeout(() => stopProbe(child, 'SIGKILL'), 500);
         force.unref();
@@ -968,13 +1006,25 @@ async function runNdjsonProbe<T>(
         child.once('close', settle);
       };
 
+      const onAbort = () => terminate(makeTaggedError('Agent model discovery cancelled', 'AbortError'));
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
       const send = (payload: unknown) => {
         if (!child.stdin.destroyed && child.stdin.writable) {
           child.stdin.write(JSON.stringify(payload) + '\n');
         }
       };
 
-      const timer = setTimeout(() => terminate(new Error('Agent model discovery timed out')), timeoutMs);
+      const timer = setTimeout(
+        () => terminate(makeTaggedError('Agent model discovery timed out', 'TimeoutError')),
+        timeoutMs,
+      );
       timer.unref();
       child.stderr.resume();
       child.stdin.on('error', () => {});
@@ -1023,7 +1073,7 @@ function isAcpAuthError(error: any): boolean {
 async function discoverAcp(
   bin: string,
   args: string[],
-  options: { timeoutMs?: number; clientInfo?: { name: string; version: string }; isolateDeepSeek?: boolean } = {},
+  options: { timeoutMs?: number; clientInfo?: { name: string; version: string }; isolateDeepSeek?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ models: AgentModelOption[]; auth: LocalAgentInfo['auth']; version?: string }> {
   const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
   const clientInfo = options.clientInfo ?? { name: 'opentv-model-discovery', version: '1' };
@@ -1147,33 +1197,57 @@ async function discoverAcp(
         }
       },
     };
-  });
+  }, options.signal);
 }
 
 async function tryAcpCandidates(
   bin: string,
   candidates: string[][],
-  options: { timeoutMs?: number; clientInfo?: { name: string; version: string }; isolateDeepSeek?: boolean },
-): Promise<{ ok: boolean; models: AgentModelOption[]; auth: LocalAgentInfo['auth']; version?: string }> {
+  options: { timeoutMs?: number; clientInfo?: { name: string; version: string }; isolateDeepSeek?: boolean; signal?: AbortSignal },
+): Promise<{
+  ok: boolean;
+  models: AgentModelOption[];
+  auth: LocalAgentInfo['auth'];
+  version?: string;
+  timedOut?: boolean;
+  aborted?: boolean;
+}> {
   let anySucceeded = false;
+  let anyTimedOut = false;
   let version: string | undefined;
   for (const args of candidates) {
+    if (options.signal?.aborted) {
+      return { ok: false, models: [], auth: 'unknown', version, aborted: true };
+    }
     try {
       const data = await discoverAcp(bin, args, options);
       anySucceeded = true;
       if (data.version && !version) version = data.version;
       if (data.auth === 'missing') return { ok: true, models: [], auth: 'missing', version };
       if (data.models.length > 0) return { ok: true, models: data.models, auth: data.auth, version };
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { ok: false, models: [], auth: 'unknown', version, aborted: true };
+      }
+      if (err instanceof Error && err.name === 'TimeoutError') {
+        anyTimedOut = true;
+      }
       // try next variant
     }
   }
-  return { ok: anySucceeded, models: [], auth: 'unknown', version };
+  return {
+    ok: anySucceeded,
+    models: [],
+    auth: 'unknown',
+    version,
+    ...(anyTimedOut ? { timedOut: true } : {}),
+  };
 }
 
 async function discoverCodexAppServer(
   bin: string,
   timeoutMs = 15_000,
+  signal?: AbortSignal,
 ): Promise<{ models: AgentModelOption[]; auth: LocalAgentInfo['auth'] }> {
   return runNdjsonProbe(bin, ['app-server', '--listen', 'stdio://'], timeoutMs, (ctx) => {
     let pages = 0;
@@ -1214,7 +1288,7 @@ async function discoverCodexAppServer(
         }
       },
     };
-  });
+  }, signal);
 }
 
 function claudeModelLabel(info: any): string {
@@ -1231,6 +1305,7 @@ function claudeModelLabel(info: any): string {
 async function discoverClaudeModels(
   bin: string,
   timeoutMs = 12_000,
+  signal?: AbortSignal,
 ): Promise<{ models: AgentModelOption[]; version?: string }> {
   const args = [
     '--print',
@@ -1268,7 +1343,7 @@ async function discoverClaudeModels(
         ctx.done({ models: normalizeAgentModels(mapped, 'cli'), ...(version ? { version } : {}) });
       },
     };
-  });
+  }, signal);
 }
 
 function piModelReasoning(model: any): string[] | undefined {
@@ -1283,7 +1358,7 @@ function piModelReasoning(model: any): string[] | undefined {
   return levels.length ? [...levels] : undefined;
 }
 
-async function discoverPiRpc(bin: string, timeoutMs = 15_000): Promise<{ models: AgentModelOption[] }> {
+async function discoverPiRpc(bin: string, timeoutMs = 15_000, signal?: AbortSignal): Promise<{ models: AgentModelOption[] }> {
   return runNdjsonProbe(bin, ['--mode', 'rpc', '--no-session'], timeoutMs, (ctx) => {
     ctx.send({ id: 'models-1', type: 'get_available_models' });
     return {
@@ -1308,7 +1383,7 @@ async function discoverPiRpc(bin: string, timeoutMs = 15_000): Promise<{ models:
         ctx.done({ models: normalizeAgentModels(mapped) });
       },
     };
-  });
+  }, signal);
 }
 
 async function qwenModels(): Promise<AgentModelOption[]> {
@@ -1414,6 +1489,8 @@ type PersistedDiscoveryEntry = {
   bin: string;
   version?: string;
   auth?: LocalAgentInfo['auth'];
+  probeState?: LocalAgentProbeState;
+  discoveryError?: string;
   modelItems: AgentModelOption[];
   modelFlag?: string;
   effortFlag?: string;
@@ -1421,15 +1498,20 @@ type PersistedDiscoveryEntry = {
   connectedAt?: string;
 };
 
+type PendingInspectEntry = {
+  promise: Promise<LocalAgentInfo>;
+  controller: AbortController;
+  waiters: number;
+};
+
 let cachedAgents: {
   fetchedAt: number;
-  deepProbed: boolean;
   agents: LocalAgentInfo[];
   binMap: Map<string, string>;
 } | null = null;
 let inFlightFast: Promise<LocalAgentInfo[]> | null = null;
-let inFlightDeep: Promise<void> | null = null;
-const pendingInspect = new Map<string, Promise<LocalAgentInfo>>();
+let inFlightRefresh: Promise<LocalAgentInfo[]> | null = null;
+const pendingInspect = new Map<string, PendingInspectEntry>();
 const pendingDiscovery = new Set<Promise<unknown>>();
 
 function trackDiscovery<T>(run: Promise<T>): Promise<T> {
@@ -1441,7 +1523,10 @@ function trackDiscovery<T>(run: Promise<T>): Promise<T> {
 
 export async function waitForAgentDiscoveryIdle(): Promise<void> {
   while (pendingDiscovery.size || pendingInspect.size) {
-    await Promise.allSettled([...pendingDiscovery, ...pendingInspect.values()]);
+    await Promise.allSettled([
+      ...pendingDiscovery,
+      ...[...pendingInspect.values()].map((entry) => entry.promise),
+    ]);
   }
 }
 
@@ -1472,7 +1557,20 @@ async function writeDiskCacheEntry(id: string, entry: PersistedDiscoveryEntry): 
 export function clearAgentDiscoveryCache(): void {
   cachedAgents = null;
   inFlightFast = null;
-  inFlightDeep = null;
+  inFlightRefresh = null;
+}
+
+function resolvePersistedProbeState(entry: PersistedDiscoveryEntry): LocalAgentProbeState {
+  if (entry.probeState) return entry.probeState;
+  if (entry.discoveryError) return 'failed';
+  if (entry.auth === 'missing') return 'auth_required';
+  return 'ready';
+}
+
+function isFreshDiskEntry(entry: PersistedDiscoveryEntry | undefined, binPath: string): entry is PersistedDiscoveryEntry {
+  if (!entry || entry.bin !== binPath || !entry.checkedAt) return false;
+  const age = Date.now() - Date.parse(entry.checkedAt);
+  return Number.isFinite(age) && age >= 0 && age <= DISCOVERY_CACHE_TTL_MS;
 }
 
 async function readCustomAgentsFromConfig(): Promise<CustomAgentConfig[]> {
@@ -1487,10 +1585,16 @@ async function readCustomAgentsFromConfig(): Promise<CustomAgentConfig[]> {
 
 // ==================== Probing Built-in & Custom Agents ====================
 
+type ProbeExecutionOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+};
+
 async function probeBuiltinAgent(
   def: BuiltinAgentDef,
   probeModels: boolean,
   diskEntry?: PersistedDiscoveryEntry,
+  probeOptions?: ProbeExecutionOptions,
 ): Promise<{ info: LocalAgentInfo; binPath: string | null }> {
   const binPath = await resolveCliBinary(def.bin, def.binAliases);
   const baseDefaultItems: AgentModelOption[] = def.defaultModels
@@ -1522,10 +1626,41 @@ async function probeBuiltinAgent(
     };
   }
 
-  // Fast mode: use fresh disk cache if binary matches so UI opens instantaneously
-  const diskAge = diskEntry?.checkedAt ? Date.now() - Date.parse(diskEntry.checkedAt) : Number.POSITIVE_INFINITY;
-  if (!probeModels && diskEntry && diskEntry.bin === binPath && diskAge >= 0 && diskAge <= DISCOVERY_CACHE_TTL_MS) {
-    const modelItems = def.id !== 'dsh' && diskEntry.modelItems.length ? diskEntry.modelItems : baseDefaultItems;
+  // Static discovery mode: executable path + fresh disk cache only — never spawn any third-party CLI.
+  if (!probeModels) {
+    if (isFreshDiskEntry(diskEntry, binPath)) {
+      const modelItems = def.id !== 'dsh' && diskEntry.modelItems.length ? diskEntry.modelItems : baseDefaultItems;
+      const probeState = resolvePersistedProbeState(diskEntry);
+      return {
+        binPath,
+        info: {
+          id: def.id,
+          label: def.label,
+          bin: binPath,
+          icon: def.icon,
+          installed: true,
+          version: diskEntry.version,
+          auth: diskEntry.auth ?? 'unknown',
+          probeState,
+          models: modelItems.length ? modelItems.map((m) => m.id) : def.defaultModels,
+          modelItems,
+          supportsMcp: def.supportsMcp,
+          discovery: def.discovery,
+          ...(def.acpArgs ? { acpArgs: def.acpArgs } : {}),
+          ...(def.acpFallbacks ? { acpFallbacks: def.acpFallbacks } : {}),
+          ...(def.acpBin ? { acpBin: def.acpBin } : {}),
+          modelFlag: diskEntry.modelFlag ?? def.modelFlag,
+          effortFlag: diskEntry.effortFlag,
+          checkedAt: diskEntry.checkedAt,
+          ...(diskEntry.connectedAt ? { connectedAt: diskEntry.connectedAt } : {}),
+          ...(diskEntry.discoveryError ? { discoveryError: diskEntry.discoveryError } : {}),
+          description: def.description,
+          website: def.website,
+          ...(def.loginHint ? { loginHint: def.loginHint } : {}),
+        },
+      };
+    }
+
     return {
       binPath,
       info: {
@@ -1534,19 +1669,16 @@ async function probeBuiltinAgent(
         bin: binPath,
         icon: def.icon,
         installed: true,
-        version: diskEntry.version,
-        auth: diskEntry.auth ?? 'unknown',
-        models: modelItems.length ? modelItems.map((m) => m.id) : def.defaultModels,
-        modelItems,
+        auth: 'unknown',
+        probeState: 'unchecked',
+        models: def.defaultModels,
+        modelItems: baseDefaultItems,
         supportsMcp: def.supportsMcp,
         discovery: def.discovery,
         ...(def.acpArgs ? { acpArgs: def.acpArgs } : {}),
         ...(def.acpFallbacks ? { acpFallbacks: def.acpFallbacks } : {}),
         ...(def.acpBin ? { acpBin: def.acpBin } : {}),
-        modelFlag: diskEntry.modelFlag ?? def.modelFlag,
-        effortFlag: diskEntry.effortFlag,
-        checkedAt: diskEntry.checkedAt,
-        connectedAt: diskEntry.connectedAt,
+        ...(def.modelFlag ? { modelFlag: def.modelFlag } : {}),
         description: def.description,
         website: def.website,
         ...(def.loginHint ? { loginHint: def.loginHint } : {}),
@@ -1554,15 +1686,32 @@ async function probeBuiltinAgent(
     };
   }
 
-  const probeTimeout = probeModels ? PROBE_TIMEOUT_MS : FAST_PROBE_TIMEOUT_MS;
+  const signal = probeOptions?.signal;
+  const probeTimeout = probeOptions?.timeoutMs ?? PROBE_TIMEOUT_MS;
+  const shortTimeout = Math.min(probeTimeout, 6_000);
+  const helpTimeout = Math.min(probeTimeout, 5_000);
   const checkedAt = new Date().toISOString();
-  const versionPromise = safeExec(binPath, ['--version'], probeTimeout);
+  const versionPromise = safeExec(binPath, ['--version'], probeTimeout, signal);
   let auth: LocalAgentInfo['auth'] = 'unknown';
   let modelItems: AgentModelOption[] = [...baseDefaultItems];
   let version: string | undefined;
   let modelFlag = def.modelFlag;
   let effortFlag: string | undefined;
   let discoveryError: string | undefined;
+  let anyProbedOk = false;
+  let anyTimedOut = false;
+  let anyAborted = Boolean(signal?.aborted);
+
+  const noteExec = (res: SafeExecResult | null | undefined) => {
+    if (!res) return;
+    if (res.ok) anyProbedOk = true;
+    if (res.timedOut) anyTimedOut = true;
+    if (res.aborted) anyAborted = true;
+  };
+  const noteProbeError = (err: unknown) => {
+    if (err instanceof Error && err.name === 'AbortError') anyAborted = true;
+    else if (err instanceof Error && err.name === 'TimeoutError') anyTimedOut = true;
+  };
 
   const authArgs =
     def.id === 'codex'
@@ -1572,24 +1721,24 @@ async function probeBuiltinAgent(
         : def.id === 'cursor-agent'
           ? ['status']
           : undefined;
-  const authPromise = authArgs ? safeExec(binPath, authArgs, probeTimeout) : Promise.resolve(null);
+  const authPromise = authArgs ? safeExec(binPath, authArgs, probeTimeout, signal) : Promise.resolve(null);
 
   if (def.id === 'dsh') {
     const [verRes, help] = await Promise.all([
       versionPromise,
-      safeExec(binPath, ['--profile', 'headless', '--help'], 4_000),
+      safeExec(binPath, ['--profile', 'headless', '--help'], Math.min(probeTimeout, 4_000), signal),
     ]);
+    noteExec(verRes);
+    noteExec(help);
     version = parseVersion(verRes.text);
     if (/MISSING_CREDENTIAL/i.test(help.text)) auth = 'missing';
-  } else if (!probeModels) {
-    const [verRes, authRes] = await Promise.all([versionPromise, authPromise]);
-    version = parseVersion(verRes.text);
-    if (authRes) auth = parseAgentAuth(authRes.ok, authRes.text);
   } else {
-    const helpPromise = safeExec(binPath, [...(def.startArgs ?? []), '--help'], 5_000);
-    const applyHelp = (help: { ok: boolean; text: string }) => {
+    const helpPromise = safeExec(binPath, [...(def.startArgs ?? []), '--help'], helpTimeout, signal);
+    const applyHelp = (help: SafeExecResult) => {
+      noteExec(help);
       const hasHelp = help.ok || (Boolean(help.text) && /\b(?:usage|options|flags|commands)\b/i.test(help.text));
       if (hasHelp) {
+        anyProbedOk = true;
         modelFlag = /(?:^|\s)--model\b/.test(help.text) ? '--model' : def.modelFlag;
         effortFlag = /(?:^|\s)--effort\b/.test(help.text) ? '--effort' : undefined;
       }
@@ -1601,16 +1750,23 @@ async function probeBuiltinAgent(
         const [verRes, authRes, codexRes] = await Promise.all([
           versionPromise,
           authPromise,
-          discoverCodexAppServer(binPath).catch(() => null),
+          discoverCodexAppServer(binPath, Math.min(probeTimeout, 15_000), signal).catch((err) => {
+            noteProbeError(err);
+            return null;
+          }),
         ]);
+        noteExec(verRes);
+        noteExec(authRes);
         version = parseVersion(verRes.text);
         if (authRes) auth = parseAgentAuth(authRes.ok, authRes.text);
         if (codexRes) {
+          anyProbedOk = true;
           if (codexRes.auth === 'missing') auth = 'missing';
           else if (codexRes.models.length > 0) modelItems = codexRes.models;
         }
-        if (!codexRes || codexRes.models.length === 0) {
-          const fallback = await safeExec(binPath, ['debug', 'models'], 8_000);
+        if ((!codexRes || codexRes.models.length === 0) && !anyAborted && !signal?.aborted) {
+          const fallback = await safeExec(binPath, ['debug', 'models'], Math.min(probeTimeout, 8_000), signal);
+          noteExec(fallback);
           if (fallback.ok) {
             const parsed = parseAgentModelsByKind('codex', fallback.text);
             if (parsed.length > 0) modelItems = parsed;
@@ -1622,21 +1778,30 @@ async function probeBuiltinAgent(
         const [verRes, authRes, claudeRes, help] = await Promise.all([
           versionPromise,
           authPromise,
-          discoverClaudeModels(binPath).catch(() => null),
+          discoverClaudeModels(binPath, Math.min(probeTimeout, 12_000), signal).catch((err) => {
+            noteProbeError(err);
+            return null;
+          }),
           helpPromise,
         ]);
+        noteExec(verRes);
+        noteExec(authRes);
         version = claudeRes?.version || parseVersion(verRes.text);
         if (authRes) auth = parseAgentAuth(authRes.ok, authRes.text);
         applyHelp(help);
         if (claudeRes?.models.length) {
+          anyProbedOk = true;
           modelItems = claudeRes.models;
         } else {
           modelItems = normalizeAgentModels(['sonnet', 'opus', 'haiku'], 'alias');
         }
       } else if (def.discovery === 'acp') {
         const verRes = await versionPromise;
+        noteExec(verRes);
         version = parseVersion(verRes.text);
         const acpOptions = {
+          timeoutMs: probeTimeout,
+          signal,
           ...(def.id === 'agy' ? { clientInfo: antigravityAcpClientInfo(version) } : {}),
           ...(def.id === 'deepseek-harness' ? { isolateDeepSeek: true } : {}),
         };
@@ -1646,6 +1811,10 @@ async function probeBuiltinAgent(
           helpPromise,
           authPromise,
         ]);
+        if (acp.ok) anyProbedOk = true;
+        if (acp.timedOut) anyTimedOut = true;
+        if (acp.aborted) anyAborted = true;
+        noteExec(authRes);
         if (!version && acp.version) version = acp.version;
         const hasHelp = applyHelp(help);
         if (authRes) auth = parseAgentAuth(authRes.ok, authRes.text);
@@ -1654,9 +1823,10 @@ async function probeBuiltinAgent(
         } else if (acp.models.length > 0) {
           modelItems = acp.models;
           if (auth === 'unknown') auth = 'ready';
-        } else {
+        } else if (!anyAborted && !signal?.aborted) {
           if (def.modelArgs) {
-            const data = await safeExec(binPath, def.modelArgs, 6_000);
+            const data = await safeExec(binPath, def.modelArgs, shortTimeout, signal);
+            noteExec(data);
             const parsed = parseAgentModelsByKind('lines', data.text);
             if (parsed.length > 0) {
               modelItems = parsed;
@@ -1673,14 +1843,21 @@ async function probeBuiltinAgent(
       } else if (def.discovery === 'pi') {
         const [verRes, piRes, help] = await Promise.all([
           versionPromise,
-          discoverPiRpc(binPath).catch(() => null),
+          discoverPiRpc(binPath, Math.min(probeTimeout, 15_000), signal).catch((err) => {
+            noteProbeError(err);
+            return null;
+          }),
           helpPromise,
         ]);
+        noteExec(verRes);
         version = parseVersion(verRes.text);
         applyHelp(help);
-        if (piRes?.models.length) modelItems = piRes.models;
-        else if (def.modelArgs) {
-          const data = await safeExec(binPath, def.modelArgs, 6_000);
+        if (piRes?.models.length) {
+          anyProbedOk = true;
+          modelItems = piRes.models;
+        } else if (def.modelArgs && !anyAborted && !signal?.aborted) {
+          const data = await safeExec(binPath, def.modelArgs, shortTimeout, signal);
+          noteExec(data);
           const parsed = parseAgentModelsByKind('pi', data.text);
           if (parsed.length) modelItems = parsed;
         }
@@ -1688,40 +1865,66 @@ async function probeBuiltinAgent(
         const [verRes, local, acp, help] = await Promise.all([
           versionPromise,
           qwenModels(),
-          def.acpArgs ? tryAcpCandidates(binPath, [def.acpArgs], {}) : Promise.resolve({ ok: false, models: [], auth: 'unknown' as const }),
+          def.acpArgs
+            ? tryAcpCandidates(binPath, [def.acpArgs], { timeoutMs: probeTimeout, signal })
+            : Promise.resolve({ ok: false, models: [], auth: 'unknown' as const }),
           helpPromise,
         ]);
+        noteExec(verRes);
+        if (acp.ok) anyProbedOk = true;
+        if ('timedOut' in acp && acp.timedOut) anyTimedOut = true;
+        if ('aborted' in acp && acp.aborted) anyAborted = true;
         version = parseVersion(verRes.text);
         applyHelp(help);
         if (acp.auth === 'missing' && !local.length) auth = 'missing';
         const merged = mergeModels(acp.models, local);
-        if (merged.length) modelItems = merged;
+        if (merged.length) {
+          anyProbedOk = true;
+          modelItems = merged;
+        }
       } else if (def.discovery === 'vibe') {
         const verRes = await versionPromise;
+        noteExec(verRes);
         version = parseVersion(verRes.text);
         const acpBin = def.acpBin ? await resolveCompanionBin(binPath, def.acpBin) : null;
         const [acp, local, help] = await Promise.all([
-          acpBin ? tryAcpCandidates(acpBin, [def.acpArgs ?? []], {}) : Promise.resolve({ ok: false, models: [], auth: 'unknown' as const }),
+          acpBin
+            ? tryAcpCandidates(acpBin, [def.acpArgs ?? []], { timeoutMs: probeTimeout, signal })
+            : Promise.resolve({ ok: false, models: [], auth: 'unknown' as const }),
           vibeConfigModels(),
           helpPromise,
         ]);
+        if (acp.ok) anyProbedOk = true;
+        if ('timedOut' in acp && acp.timedOut) anyTimedOut = true;
+        if ('aborted' in acp && acp.aborted) anyAborted = true;
         applyHelp(help);
         if (acp.auth === 'missing') auth = 'missing';
         const merged = mergeModels(acp.models, local);
-        if (merged.length) modelItems = merged;
+        if (merged.length) {
+          anyProbedOk = true;
+          modelItems = merged;
+        }
       } else if (def.discovery === 'amp') {
         const verRes = await versionPromise;
+        noteExec(verRes);
         version = parseVersion(verRes.text);
         const acpBin = def.acpBin ? await resolveCompanionBin(binPath, def.acpBin) : null;
         const [acp, help] = await Promise.all([
-          acpBin ? tryAcpCandidates(acpBin, [def.acpArgs ?? []], {}) : Promise.resolve({ ok: false, models: [], auth: 'unknown' as const }),
+          acpBin
+            ? tryAcpCandidates(acpBin, [def.acpArgs ?? []], { timeoutMs: probeTimeout, signal })
+            : Promise.resolve({ ok: false, models: [], auth: 'unknown' as const }),
           helpPromise,
         ]);
+        if (acp.ok) anyProbedOk = true;
+        if ('timedOut' in acp && acp.timedOut) anyTimedOut = true;
+        if ('aborted' in acp && acp.aborted) anyAborted = true;
         applyHelp(help);
         if (acp.auth === 'missing') auth = 'missing';
-        if (acp.models.length) modelItems = acp.models;
-        else {
-          const opts = await safeExec(binPath, ['plugins', 'show-agent-options', '--json'], 6_000);
+        if (acp.models.length) {
+          modelItems = acp.models;
+        } else if (!anyAborted && !signal?.aborted) {
+          const opts = await safeExec(binPath, ['plugins', 'show-agent-options', '--json'], shortTimeout, signal);
+          noteExec(opts);
           const parsed = opts.ok ? parseAmpAgentOptions(opts.text) : parseAgentModelsByKind('help', help.text);
           if (parsed.length) modelItems = parsed;
         }
@@ -1730,8 +1933,11 @@ async function probeBuiltinAgent(
           versionPromise,
           authPromise,
           helpPromise,
-          def.modelArgs ? safeExec(binPath, def.modelArgs, 6_000) : Promise.resolve({ ok: false, text: '' }),
+          def.modelArgs ? safeExec(binPath, def.modelArgs, shortTimeout, signal) : Promise.resolve({ ok: false, text: '' }),
         ]);
+        noteExec(verRes);
+        noteExec(authRes);
+        noteExec(lineRes);
         version = parseVersion(verRes.text);
         if (authRes) auth = parseAgentAuth(authRes.ok, authRes.text);
         const hasHelp = applyHelp(help);
@@ -1739,8 +1945,11 @@ async function probeBuiltinAgent(
         if (lineModels.length > 0) {
           modelItems = lineModels;
           if (auth === 'unknown') auth = 'ready';
-        } else if (def.acpArgs && (!hasHelp || /\bacp\b/i.test(help.text))) {
-          const acp = await tryAcpCandidates(binPath, [def.acpArgs], {});
+        } else if (def.acpArgs && !anyAborted && !signal?.aborted && (!hasHelp || /\bacp\b/i.test(help.text))) {
+          const acp = await tryAcpCandidates(binPath, [def.acpArgs], { timeoutMs: probeTimeout, signal });
+          if (acp.ok) anyProbedOk = true;
+          if (acp.timedOut) anyTimedOut = true;
+          if (acp.aborted) anyAborted = true;
           if (acp.auth === 'missing') auth = 'missing';
           else if (acp.models.length > 0) {
             modelItems = acp.models;
@@ -1752,26 +1961,50 @@ async function probeBuiltinAgent(
           if (fromHelp.length > 0) modelItems = fromHelp;
         }
       }
-    } catch {
-      discoveryError = 'Could not discover models. Sign in or update the Agent, then refresh.';
+    } catch (err) {
+      noteProbeError(err);
+      discoveryError = anyAborted
+        ? 'Agent check was cancelled. Retry manually when ready.'
+        : anyTimedOut
+          ? 'Agent check timed out. Retry manually when ready.'
+          : 'Could not discover models. Sign in or update the Agent, then retry manually.';
     }
   }
 
-  const connectedAt =
-    !discoveryError && auth !== 'missing' && (auth === 'ready' || modelItems.length > 0) ? checkedAt : undefined;
-
-  if (probeModels && !discoveryError) {
-    await writeDiskCacheEntry(def.id, {
-      bin: binPath,
-      version,
-      auth,
-      modelItems,
-      modelFlag,
-      effortFlag,
-      checkedAt,
-      connectedAt,
-    });
+  let probeState: LocalAgentProbeState;
+  const discoveredAnyModels = modelItems.length > baseDefaultItems.length || modelItems.some((m) => m.source !== 'alias');
+  if (anyAborted || signal?.aborted) {
+    probeState = 'failed';
+    discoveryError = 'Agent check was cancelled. Retry manually when ready.';
+  } else if (auth === 'missing') {
+    probeState = 'auth_required';
+    discoveryError = undefined;
+  } else if (discoveryError) {
+    probeState = 'failed';
+  } else if (anyTimedOut && !discoveredAnyModels && auth !== 'ready') {
+    probeState = 'failed';
+    discoveryError = 'Agent check timed out. Retry manually when ready.';
+  } else if (!anyProbedOk && !version && !discoveredAnyModels) {
+    probeState = 'failed';
+    discoveryError = 'Could not discover models. Sign in or update the Agent, then retry manually.';
+  } else {
+    probeState = 'ready';
   }
+
+  const connectedAt = probeState === 'ready' ? checkedAt : undefined;
+
+  await writeDiskCacheEntry(def.id, {
+    bin: binPath,
+    version,
+    auth,
+    probeState,
+    ...(discoveryError ? { discoveryError } : {}),
+    modelItems,
+    modelFlag,
+    effortFlag,
+    checkedAt,
+    ...(connectedAt ? { connectedAt } : {}),
+  });
 
   const models = modelItems.length > 0 ? modelItems.map((m) => m.id) : [...def.defaultModels];
   return {
@@ -1784,6 +2017,7 @@ async function probeBuiltinAgent(
       installed: true,
       version,
       auth,
+      probeState,
       models,
       modelItems,
       supportsMcp: def.supportsMcp,
@@ -1803,29 +2037,125 @@ async function probeBuiltinAgent(
   };
 }
 
-async function probeCustomAgent(custom: CustomAgentConfig): Promise<{ info: LocalAgentInfo; binPath: string | null }> {
+async function probeCustomAgent(
+  custom: CustomAgentConfig,
+  probeModels: boolean,
+  diskEntry?: PersistedDiscoveryEntry,
+  probeOptions?: ProbeExecutionOptions,
+): Promise<{ info: LocalAgentInfo; binPath: string | null }> {
   const binPath = await resolveCliBinary(custom.bin);
   const installed = Boolean(binPath);
-  let version: string | undefined;
-  if (binPath) {
-    const verRes = await safeExec(binPath, ['--version'], 3_000);
-    version = parseVersion(verRes.text);
-  }
   const rawModels = custom.models?.length ? custom.models : ['default'];
   const modelItems = normalizeAgentModels(rawModels, 'custom');
+
+  if (!binPath) {
+    return {
+      binPath: null,
+      info: {
+        id: custom.id,
+        label: custom.label || custom.id,
+        bin: custom.bin,
+        installed: false,
+        auth: 'missing',
+        models: rawModels,
+        modelItems,
+        supportsMcp: custom.supportsMcp ?? false,
+        isCustom: true,
+        ...(custom.argsTemplate ? { argsTemplate: custom.argsTemplate } : {}),
+        ...(custom.description ? { description: custom.description } : {}),
+      },
+    };
+  }
+
+  if (!probeModels) {
+    if (isFreshDiskEntry(diskEntry, binPath)) {
+      const probeState = resolvePersistedProbeState(diskEntry);
+      return {
+        binPath,
+        info: {
+          id: custom.id,
+          label: custom.label || custom.id,
+          bin: binPath,
+          installed: true,
+          ...(diskEntry.version ? { version: diskEntry.version } : {}),
+          auth: diskEntry.auth ?? 'unknown',
+          probeState,
+          models: rawModels,
+          modelItems,
+          supportsMcp: custom.supportsMcp ?? false,
+          isCustom: true,
+          ...(diskEntry.checkedAt ? { checkedAt: diskEntry.checkedAt } : {}),
+          ...(diskEntry.connectedAt ? { connectedAt: diskEntry.connectedAt } : {}),
+          ...(diskEntry.discoveryError ? { discoveryError: diskEntry.discoveryError } : {}),
+          ...(custom.argsTemplate ? { argsTemplate: custom.argsTemplate } : {}),
+          ...(custom.description ? { description: custom.description } : {}),
+        },
+      };
+    }
+
+    return {
+      binPath,
+      info: {
+        id: custom.id,
+        label: custom.label || custom.id,
+        bin: binPath,
+        installed: true,
+        auth: 'unknown',
+        probeState: 'unchecked',
+        models: rawModels,
+        modelItems,
+        supportsMcp: custom.supportsMcp ?? false,
+        isCustom: true,
+        ...(custom.argsTemplate ? { argsTemplate: custom.argsTemplate } : {}),
+        ...(custom.description ? { description: custom.description } : {}),
+      },
+    };
+  }
+
+  const checkedAt = new Date().toISOString();
+  const verRes = await safeExec(binPath, ['--version'], probeOptions?.timeoutMs ?? 3_000, probeOptions?.signal);
+  const version = parseVersion(verRes.text);
+  let probeState: LocalAgentProbeState = 'ready';
+  let discoveryError: string | undefined;
+  if (verRes.aborted || probeOptions?.signal?.aborted) {
+    probeState = 'failed';
+    discoveryError = 'Agent check was cancelled. Retry manually when ready.';
+  } else if (verRes.timedOut) {
+    probeState = 'failed';
+    discoveryError = 'Agent check timed out. Retry manually when ready.';
+  } else if (!verRes.ok && !version) {
+    probeState = 'failed';
+    discoveryError = 'Could not inspect this custom Agent. Verify the binary and retry manually.';
+  }
+  const connectedAt = probeState === 'ready' ? checkedAt : undefined;
+  await writeDiskCacheEntry(custom.id, {
+    bin: binPath,
+    version,
+    auth: probeState === 'ready' ? 'ready' : 'unknown',
+    probeState,
+    ...(discoveryError ? { discoveryError } : {}),
+    modelItems,
+    checkedAt,
+    ...(connectedAt ? { connectedAt } : {}),
+  });
+
   return {
     binPath,
     info: {
       id: custom.id,
       label: custom.label || custom.id,
-      bin: binPath ?? custom.bin,
+      bin: binPath,
       installed,
       ...(version ? { version } : {}),
-      auth: installed ? 'unknown' : 'missing',
+      auth: probeState === 'ready' ? 'ready' : 'unknown',
+      probeState,
       models: rawModels,
       modelItems,
       supportsMcp: custom.supportsMcp ?? false,
       isCustom: true,
+      checkedAt,
+      ...(connectedAt ? { connectedAt } : {}),
+      ...(discoveryError ? { discoveryError } : {}),
       ...(custom.argsTemplate ? { argsTemplate: custom.argsTemplate } : {}),
       ...(custom.description ? { description: custom.description } : {}),
     },
@@ -1843,15 +2173,20 @@ function mergeCustomUserModels(info: LocalAgentInfo, customModelsByAgent: Record
   return { ...info, models: mergedIds, modelItems: mergedItems };
 }
 
-async function buildAgentSnapshot(probeModels: boolean): Promise<LocalAgentInfo[]> {
+async function buildAgentSnapshot(only?: string): Promise<LocalAgentInfo[]> {
   const [customDefs, userSettings, diskCache] = await Promise.all([
     readCustomAgentsFromConfig(),
     getProviderService().getUserSettings().catch(() => ({})),
     readDiskCache(),
   ]);
+  const builtins = only ? BUILTIN_LOCAL_AGENTS.filter(def => def.id === only) : BUILTIN_LOCAL_AGENTS;
   const [builtinResults, customResults] = await Promise.all([
-    Promise.all(BUILTIN_LOCAL_AGENTS.map((def) => trackDiscovery(probeBuiltinAgent(def, probeModels, diskCache[def.id])))),
-    Promise.all(customDefs.filter((c) => c && c.id && c.bin).map(custom => trackDiscovery(probeCustomAgent(custom)))),
+    Promise.all(builtins.map((def) => trackDiscovery(probeBuiltinAgent(def, false, diskCache[def.id])))),
+    Promise.all(
+      customDefs
+        .filter((c) => c && c.id && c.bin && (!only || c.id === only))
+        .map((custom) => trackDiscovery(probeCustomAgent(custom, false, diskCache[custom.id]))),
+    ),
   ]);
 
   const customModelsByAgent =
@@ -1861,7 +2196,6 @@ async function buildAgentSnapshot(probeModels: boolean): Promise<LocalAgentInfo[
 
   const binMap = new Map<string, string>();
   const agents: LocalAgentInfo[] = [];
-
   for (const item of [...builtinResults, ...customResults]) {
     agents.push(mergeCustomUserModels(item.info, customModelsByAgent));
     if (item.binPath) {
@@ -1870,42 +2204,33 @@ async function buildAgentSnapshot(probeModels: boolean): Promise<LocalAgentInfo[
   }
 
   agents.sort((a, b) => Number(b.installed) - Number(a.installed));
-  cachedAgents = { fetchedAt: Date.now(), deepProbed: probeModels, agents, binMap };
+  if (!only) cachedAgents = { fetchedAt: Date.now(), agents, binMap };
   return agents;
 }
 
-function enrichAgentModelsInBackground(): void {
-  if (inFlightDeep) return;
-  const run = buildAgentSnapshot(true)
-    .then(() => undefined)
-    .catch(() => undefined)
-    .finally(() => {
-      if (inFlightDeep === run) {
-        inFlightDeep = null;
-      }
-    });
-  inFlightDeep = trackDiscovery(run);
-}
-
-export async function discoverLocalAgents(options: { refresh?: boolean } = {}): Promise<LocalAgentInfo[]> {
+export async function discoverLocalAgents(options: { refresh?: boolean; only?: string } = {}): Promise<LocalAgentInfo[]> {
+  if (options.only) return buildAgentSnapshot(options.only);
   if (options.refresh === true) {
-    return trackDiscovery(buildAgentSnapshot(true));
+    if (!inFlightRefresh) {
+      const refreshRun = buildAgentSnapshot().finally(() => {
+        if (inFlightRefresh === refreshRun) {
+          inFlightRefresh = null;
+        }
+      });
+      inFlightRefresh = trackDiscovery(refreshRun);
+    }
+    return inFlightRefresh;
   }
 
-  if (cachedAgents) {
-    const isFresh = Date.now() - cachedAgents.fetchedAt < MEMORY_CACHE_TTL_MS;
-    if (!isFresh || !cachedAgents.deepProbed) {
-      enrichAgentModelsInBackground();
-    }
+  if (cachedAgents && Date.now() - cachedAgents.fetchedAt < MEMORY_CACHE_TTL_MS) {
     return cachedAgents.agents;
   }
 
   if (!inFlightFast) {
-    const fastRun = buildAgentSnapshot(false).finally(() => {
+    const fastRun = buildAgentSnapshot().finally(() => {
       if (inFlightFast === fastRun) {
         inFlightFast = null;
       }
-      enrichAgentModelsInBackground();
     });
     inFlightFast = trackDiscovery(fastRun);
   }
@@ -1913,74 +2238,110 @@ export async function discoverLocalAgents(options: { refresh?: boolean } = {}): 
   return inFlightFast;
 }
 
-export async function inspectLocalAgent(agentId: string): Promise<LocalAgentInfo> {
+export async function inspectLocalAgent(
+  agentId: string,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<LocalAgentInfo> {
   const resolvedId = resolveAgentIdAlias(agentId);
-  const existing = pendingInspect.get(resolvedId);
-  if (existing) return existing;
+  let entry = pendingInspect.get(resolvedId);
 
-  const run = (async () => {
-    const [userSettings, customDefs] = await Promise.all([
-      getProviderService().getUserSettings().catch(() => ({})),
-      readCustomAgentsFromConfig(),
-    ]);
-    const customModelsByAgent =
-      userSettings && typeof userSettings === 'object' && 'customAgentModels' in userSettings && userSettings.customAgentModels
-        ? userSettings.customAgentModels
-        : {};
+  if (!entry) {
+    const controller = new AbortController();
+    const run = (async () => {
+      const [userSettings, customDefs] = await Promise.all([
+        getProviderService().getUserSettings().catch(() => ({})),
+        readCustomAgentsFromConfig(),
+      ]);
+      const customModelsByAgent =
+        userSettings && typeof userSettings === 'object' && 'customAgentModels' in userSettings && userSettings.customAgentModels
+          ? userSettings.customAgentModels
+          : {};
 
-    const builtinDef = getBuiltinAgentDef(resolvedId);
-    let probed: { info: LocalAgentInfo; binPath: string | null };
-    if (builtinDef) {
-      probed = await probeBuiltinAgent(builtinDef, true);
+      const builtinDef = getBuiltinAgentDef(resolvedId);
+      const probeOptions: ProbeExecutionOptions = {
+        signal: controller.signal,
+        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      };
+      let probed: { info: LocalAgentInfo; binPath: string | null };
+      if (builtinDef) {
+        probed = await probeBuiltinAgent(builtinDef, true, undefined, probeOptions);
+      } else {
+        const customDef = customDefs.find((c) => c.id === resolvedId);
+        if (!customDef) throw new Error(`Unknown local agent: ${agentId}`);
+        probed = await probeCustomAgent(customDef, true, undefined, probeOptions);
+      }
+
+      const mergedInfo = mergeCustomUserModels(probed.info, customModelsByAgent);
+      if (cachedAgents) {
+        const updated = cachedAgents.agents.some((a) => a.id === mergedInfo.id)
+          ? cachedAgents.agents.map((a) => (a.id === mergedInfo.id ? mergedInfo : a))
+          : [...cachedAgents.agents, mergedInfo];
+        updated.sort((a, b) => Number(b.installed) - Number(a.installed));
+        cachedAgents.agents = updated;
+        if (probed.binPath) cachedAgents.binMap.set(mergedInfo.id, probed.binPath);
+        else cachedAgents.binMap.delete(mergedInfo.id);
+      }
+      return mergedInfo;
+    })().finally(() => {
+      pendingInspect.delete(resolvedId);
+    });
+
+    entry = { promise: trackDiscovery(run), controller, waiters: 0 };
+    pendingInspect.set(resolvedId, entry);
+  }
+
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
+  let detached = false;
+  const detach = (fromAbort: boolean) => {
+    if (detached) return;
+    detached = true;
+    activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    if (fromAbort && activeEntry.waiters === 0 && !activeEntry.controller.signal.aborted) {
+      activeEntry.controller.abort();
+    }
+  };
+
+  const callerSignal = options?.signal;
+  const onAbort = () => detach(true);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      onAbort();
     } else {
-      const customDef = customDefs.find((c) => c.id === resolvedId);
-      if (!customDef) throw new Error(`Unknown local agent: ${agentId}`);
-      probed = await probeCustomAgent(customDef);
+      callerSignal.addEventListener('abort', onAbort, { once: true });
     }
+  }
 
-    const mergedInfo = mergeCustomUserModels(probed.info, customModelsByAgent);
-    if (cachedAgents) {
-      const updated = cachedAgents.agents.some((a) => a.id === mergedInfo.id)
-        ? cachedAgents.agents.map((a) => (a.id === mergedInfo.id ? mergedInfo : a))
-        : [...cachedAgents.agents, mergedInfo];
-      updated.sort((a, b) => Number(b.installed) - Number(a.installed));
-      cachedAgents.agents = updated;
-      if (probed.binPath) cachedAgents.binMap.set(mergedInfo.id, probed.binPath);
-    }
-    return mergedInfo;
-  })().finally(() => {
-    pendingInspect.delete(resolvedId);
+  return activeEntry.promise.finally(() => {
+    callerSignal?.removeEventListener('abort', onAbort);
+    detach(false);
   });
-
-  pendingInspect.set(resolvedId, run);
-  return run;
 }
 
-export async function resolveDiscoveredAgentBinary(agentId: string): Promise<string | null> {
+export async function resolveDiscoveredAgentBinary(agentId: string, autoDetect = () => true): Promise<string | null> {
   const resolvedId = resolveAgentIdAlias(agentId);
   const cachedHit = cachedAgents?.binMap.get(resolvedId);
-  if (cachedHit && cachedAgents && Date.now() - cachedAgents.fetchedAt < MEMORY_CACHE_TTL_MS) {
-    return cachedHit;
-  }
+  const fresh = cachedAgents && Date.now() - cachedAgents.fetchedAt < MEMORY_CACHE_TTL_MS;
+  if (cachedHit && fresh) return cachedHit;
   // Fast-path builtin CLI resolution (~1ms) instead of blocking the turn on a full 29-CLI scan.
   const builtinDef = getBuiltinAgentDef(resolvedId);
-  if (builtinDef) {
-    const direct = await resolveCliBinary(builtinDef.bin).catch(() => null);
-    if (direct) {
-      if (cachedAgents) cachedAgents.binMap.set(resolvedId, direct);
-      return direct;
-    }
+  const direct = builtinDef && await resolveCliBinary(builtinDef.bin, builtinDef.binAliases).catch(() => null);
+  if (direct) {
+    cachedAgents?.binMap.set(resolvedId, direct);
+    return direct;
   }
-  if (!cachedAgents || Date.now() - cachedAgents.fetchedAt >= MEMORY_CACHE_TTL_MS) {
-    await discoverLocalAgents({ refresh: false });
+  if (!autoDetect()) {
+    const custom = (await readCustomAgentsFromConfig()).find(agent => agent.id === resolvedId);
+    return custom ? resolveCliBinary(custom.bin) : null;
   }
+  if (!fresh) await discoverLocalAgents({ refresh: false });
   return cachedAgents?.binMap.get(resolvedId) ?? null;
 }
 
-export async function saveCustomAgent(agent: CustomAgentConfig): Promise<LocalAgentInfo[]> {
+export async function saveCustomAgent(agent: CustomAgentConfig, autoDetect = () => true): Promise<LocalAgentInfo[]> {
   await getProviderService().saveCustomAgent(agent);
   clearAgentDiscoveryCache();
-  return discoverLocalAgents({ refresh: true });
+  return autoDetect() ? discoverLocalAgents({ refresh: true }) : [];
 }
 
 export async function deleteCustomAgent(id: string): Promise<boolean> {

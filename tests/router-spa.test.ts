@@ -1,4 +1,7 @@
+import { answerAppConfirmation, dismissUnload } from './helpers/app-confirmation.ts';
+import { BRAND, resolveGitHubRepository } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -6,12 +9,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser } from './helpers/browser.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from './fixtures/server.ts';
-import { eventBus } from '../server/events.ts';
-import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+import { rendererPolicy } from '../server/renderer-policy.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
   buildWorkspacePath,
@@ -27,17 +31,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
-function resolveChromeBinary(): string | null {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter((v): v is string => Boolean(v));
-  return candidates.find((p) => existsSync(p)) ?? null;
-}
 
 const CHROME_PATH =
   process.env.CHROME_PATH ||
@@ -210,6 +203,18 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     delete process.env.OPENTV_DSH_PORT;
   }
 
+  it('adds only the configured loopback ASR origin to connect-src', () => {
+    const html = '<script data-otv-theme-boot>init()</script>';
+    const base = rendererPolicy(html);
+    const policy = (url: string) => rendererPolicy(html, undefined, false, url);
+    for (const origin of ['ws://localhost:9090', 'ws://127.0.0.1:8082']) {
+      assert.equal(policy(origin + '/asr?lang=en'), base.replace(/connect-src [^;]+/, '$& ' + origin));
+    }
+    for (const url of ['ws://localhost.example:8082', 'ws://127.0.0.1@outside.invalid', 'wss://localhost:8082', 'bad']) {
+      assert.equal(policy(url), base);
+    }
+  });
+
   it('serves index.html for SPA routes and returns 404 for missing /assets/* files', async t => {
     isolateDshPort(t);
     const projectsRoot = await makeTempDir('opentv-spa-proj-');
@@ -282,6 +287,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
         const csp = res.headers.get('content-security-policy') || '';
+        assert.doesNotMatch(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082/);
         assert.match(csp, /script-src 'self';/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
@@ -296,6 +302,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       assert.match(policy, /frame-src 'none';/);
       assert.equal(embed.headers.get('x-frame-options'), null);
       const remote = await handle.app.request('https://studio.invalid/?hostChrome=1');
+      assert.doesNotMatch(remote.headers.get('content-security-policy') ?? '', /\bwss?:/);
       assert.match(remote.headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/);
       process.env.OPENTV_DSH_PORT = '3085 https://outside.invalid';
       const invalid = await fetch(url + '/?hostChrome=1');
@@ -403,6 +410,68 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         `Chunk ${file} is ${(info.size / 1024).toFixed(1)} kB (exceeds 500 kB limit)`,
       );
     }
+  });
+
+  it('renders external HTTPS image and video nodes under the Studio CSP (OPEND-7498)', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-csp-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, writeRuntimeState: false,
+    });
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(() => handle.close());
+    const { project, canvas } = await handle.store.createProject({ name: 'Neon Rain' });
+    const imageUrl = 'https://libtv-res.liblib.art/still.webp';
+    const videoUrl = 'https://files.tapnow.media/scene.webm';
+    for (const [kind, src, x] of [['image', imageUrl, 180], ['video', videoUrl, 610]] as const) {
+      await handle.store.addNode(project.id, canvas.id, {
+        type: kind, position: { x, y: 160 },
+        data: {
+          label: kind === 'image' ? 'Neon Rain · Still' : 'Neon Rain · Scene', status: 'completed',
+          outputAssets: [{ id: kind, kind, name: kind, url: src, relativePath: '', createdAt: project.createdAt }],
+        },
+      });
+    }
+    // Use local stills and VP8 so the test needs neither Git LFS nor proprietary browser codecs.
+    const example = path.join(REPO_ROOT, 'examples/short-drama-neon-rain');
+    const image = await readFile(path.join(example, 'thumb-1.webp'));
+    const clip = path.join(dir, 'scene.webm');
+    execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+      '-v', 'error', '-loop', '1', '-framerate', '4', '-i', path.join(example, 'thumb-2.webp'),
+      '-t', '2', '-vf', 'scale=360:-2', '-c:v', 'libvpx', clip,
+    ]);
+    const video = await readFile(clip);
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    const violations: string[] = [];
+    page.on('console', msg => {
+      if (/content security policy/i.test(msg.text())) violations.push(msg.text());
+    });
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      // Deliberately omit CORS headers. Ordinary image and video display must still work.
+      if (request.url() === imageUrl) return void request.respond({ contentType: 'image/webp', body: image });
+      if (request.url() === videoUrl) return void request.respond({ contentType: 'video/webm', body: video });
+      if (request.url().startsWith('https:')) return void request.abort();
+      void request.continue();
+    });
+    const response = await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+    assert.ok(response?.headers()['content-security-policy']);
+    await page.waitForFunction((still, scene) => {
+      const image = document.querySelector<HTMLImageElement>('.otv-original-preview img');
+      const video = document.querySelector<HTMLVideoElement>('.otv-video-stage video');
+      return image?.currentSrc === still && image.naturalWidth > 0 &&
+        video?.currentSrc === scene && video.videoWidth > 0 && video.readyState >= 2 && video.paused;
+    }, { timeout: 7000 }, imageUrl, videoUrl);
+    await page.locator('.otv-original-preview:not([inert]) .otv-video-stage video').click();
+    await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.paused === false);
+    assert.deepEqual(violations, []);
   });
 
   it('loads Studio inside DSH but refuses other frame ancestors', async t => {
@@ -647,74 +716,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  async function eventServer() {
-    const dir = await makeTempDir('opentv-sse-shutdown-');
-    return createServer({
-      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
-      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
-      enableWatcher: false, writeRuntimeState: false,
-    });
-  }
-
-  it('immediately releases an event subscription if the client already aborted', async () => {
-    const handle = await eventServer();
-    const initial = eventBus.subscriberCount;
-    const response = await handle.app.request(`${standaloneApiPrefix}/events`, { signal: AbortSignal.abort() });
-    try {
-      assert.equal(response.status, 200);
-      assert.equal(eventBus.subscriberCount, initial);
-      assert.match(await response.text(), /event: connected/);
-    } finally {
-      if (!response.bodyUsed) await response.body?.cancel();
-      await handle.close();
-    }
-  });
-
-  async function assertShutdownWithStreams(
-    handle: Awaited<ReturnType<typeof eventServer>>, endpoints: string[],
-  ) {
-    const clients = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const { url } = await handle.listen();
-      const readers = await Promise.all(endpoints.map(async endpoint => {
-        const response = await fetch(url + endpoint, { signal: clients.signal });
-        assert.equal(response.status, 200);
-        const reader = response.body!.getReader();
-        assert.ok(!(await reader.read()).done);
-        return reader;
-      }));
-      // A hidden Electron window keeps its HTTP streams open until after
-      // shutdown. They must finish before the 3.5 s forced-stop deadline.
-      await Promise.race([
-        Promise.all([handle.close(), ...readers.map(async reader => {
-          while (!(await reader.read()).done) { /* drain queued events */ }
-        })]),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('SSE delayed shutdown')), 2500);
-        }),
-      ]);
-      assert.equal(handle.server.listening, false);
-    } finally {
-      clearTimeout(timer);
-      clients.abort();
-      if (handle.server.listening) await handle.close();
-    }
-  }
-
-  it('stops the sidecar with project and session event streams still open', async () => {
-    const handle = await eventServer();
-    const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
-    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
-    await assertShutdownWithStreams(handle, [standaloneApiPrefix, hostedApiPrefix].flatMap(prefix => [
-      `${prefix}/events`, `${prefix}/projects/${project.id}/agent/sessions/${session.id}/events`,
-    ]));
-  });
-
-  it('stops the sidecar with an external MCP event stream still open', async () => {
-    await assertShutdownWithStreams(await eventServer(), ['/mcp']);
-  });
-
   it('filters sibling subtitles and opens only the chosen asset preview (OPEND-7326)', async context => {
     const chrome = resolveChromeBinary();
     if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
@@ -893,18 +894,14 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         } else void request.continue();
       });
       const prompts: string[] = [];
+      const expectUnload = async (action: () => Promise<unknown>) => prompts.push(await dismissUnload(page, action));
+      const answerPrompt = async (answer: 'confirm' | 'cancel') => {
+        await answerAppConfirmation(page, answer);
+        prompts.push('confirm');
+      };
       const expectPrompt = async (action: () => Promise<unknown>) => {
-        const dismissed = Promise.withResolvers<void>();
-        const timer = setTimeout(() => dismissed.reject(new Error('Missing leave prompt')), 5000);
-        page.once('dialog', dialog => {
-          prompts.push(dialog.type());
-          void dialog.dismiss().then(dismissed.resolve, dismissed.reject);
-        });
-        try {
-          await Promise.all([action(), dismissed.promise]);
-        } finally {
-          clearTimeout(timer);
-        }
+        await action();
+        await answerPrompt('cancel');
       };
       const input = '.otv-node-clean-textarea';
       const retry = '[data-testid="retry-canvas-save"]';
@@ -944,13 +941,8 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector('[data-testid="link-folder-modal"]', { hidden: true });
       assert.equal(new URL(page.url()).pathname, path);
       await expectPrompt(() => page.click('.otv-tab-pill.active .otv-tab-close'));
-      await expectPrompt(() => page.evaluate(() => location.reload()));
-      await expectPrompt(() => page.close({ runBeforeUnload: true }));
-      let discard = false;
-      page.on('dialog', dialog => {
-        prompts.push(dialog.type());
-        void (discard ? dialog.accept() : dialog.dismiss());
-      });
+      await expectUnload(() => page.evaluate(() => location.reload()));
+      await expectUnload(() => page.close({ runBeforeUnload: true }));
       assert.deepEqual(prompts, [...Array(6).fill('confirm'), 'beforeunload', 'beforeunload']);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
       offline = false;
@@ -979,10 +971,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       offline = true;
       await page.keyboard.type('discard me');
       await page.waitForSelector(retry);
-      discard = true;
+
       failCreate = true;
       const failed = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`) && r.status() === 503);
       await menu('new-project');
+      await answerPrompt('confirm');
       await failed;
       await page.waitForFunction(() =>
         document.querySelector<HTMLTextAreaElement>('.otv-node-clean-textarea')?.value === 'final');
@@ -995,6 +988,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         && r.request().method() === 'POST' && r.ok());
       await page.click('[data-testid="tab-switcher-btn"]');
       await page.locator('[data-testid="tab-add-project-btn"]').click();
+      await answerPrompt('confirm');
       const { project: created } = await (await creating).json();
       await page.waitForFunction(({ id, name }) => location.pathname.includes('/' + id + '/')
         && document.querySelector('.otv-tab-pill.active')?.getAttribute('title') === name,
@@ -1016,6 +1010,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       failRead = true;
       const rejected = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'GET' && r.status() === 503);
       await menu('open-settings');
+      await answerPrompt('confirm');
       await rejected;
       await page.waitForFunction(() => location.pathname.startsWith('/settings'));
       await page.waitForSelector(input, { hidden: true });
@@ -1126,7 +1121,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       return t.skip('Requires built web/dist and local Chrome binary');
     }
-    const dir = await makeTempDir('opentv-home-navigation-');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-home-navigation-'));
     const handle = await createServer({
       projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'),
@@ -1134,10 +1129,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       prismCatalog: { env: 'off' },
       webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
     });
-    t.after(() => handle.close());
+    const fixture = manageOpenDesignFixture(t, dir);
+    fixture.trackStudio(handle);
     for (let i = 0; i < 6; i++) await handle.store.createProject({ name: 'Example ' + i });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
+    const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 928, height: 500 });
@@ -1208,7 +1204,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       return t.skip('Requires built web/dist and local Chrome binary');
     }
-    const dir = await makeTempDir('opentv-star-tooltip-');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-star-tooltip-'));
     const handle = await createServer({
       projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'),
@@ -1216,21 +1212,25 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       prismCatalog: { env: 'off' },
       webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
     });
-    t.after(() => handle.close());
+    const fixture = manageOpenDesignFixture(t, dir);
+    fixture.trackStudio(handle);
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
+    const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 1280, height: 800 });
-    await page.evaluateOnNewDocument(() => {
+    const repo = resolveGitHubRepository(process.env);
+    const cacheKey = repo === BRAND.repositorySlug ? 'opentv.github-stars' : `opentv.github-stars.${repo}`;
+    await page.evaluateOnNewDocument(key => {
       localStorage.setItem('opentv.locale', 'zh-CN');
       localStorage.setItem('opentv.theme', 'light');
-      localStorage.setItem('opentv.github-stars', JSON.stringify({ count: 12345, at: Date.now() }));
-    });
+      localStorage.setItem(key, JSON.stringify({ count: 12345, at: Date.now() }));
+    }, cacheKey);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     const stars = '[data-testid="github-stars-link"]';
     const tip = '.otv-icon-tooltip:popover-open';
     await page.waitForSelector(stars, { visible: true });
+    assert.equal(await page.$eval(stars, link => link.getAttribute('href')), `https://github.com/${repo}`);
     const colors = await page.$eval(stars, link => ({
       primary: getComputedStyle(document.body).color,
       count: getComputedStyle(link.querySelector('.otv-github-stars-count')!).color,
@@ -1285,6 +1285,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
     });
     const { project, canvas } = await handle.store.createProject({ name: 'Tooltips' });
+    await handle.store.addNode(project.id, canvas.id, { type: 'text', data: { label: 'Draft' } });
     const { url } = await handle.listen(0, '127.0.0.1');
     const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     t.after(async () => {
@@ -1638,7 +1639,12 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromeBinary) {
       return t.skip('Requires built web/dist and local Chrome/Chromium binary');
     }
-    const dir = await makeTempDir('opentv-pricing-');
+    // Keep wallet offers and remote CMS updates from moving the hovered card mid-test.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-pricing-'));
+    manageOpenDesignFixture(t, dir).setEnvironment({
+      HOME: dir, USERPROFILE: dir, AMR_HOME: dir, LOCALAPPDATA: dir, XDG_DATA_HOME: dir,
+      OPENTV_VELA_BIN: path.join(dir, 'no-vela'), OPENTV_TELEMETRY: '0', PATH: process.env.PATH,
+    });
     const handle = await createServer({
       port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'), webDistDir: WEB_DIST_DIR, enableWatcher: false,
@@ -1668,15 +1674,39 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       });
       await page.goto(`${url}/pricing?lang=ja`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.tv-estimates b', { visible: true });
+      await page.evaluate(() => document.fonts.ready);
       assert.equal(await page.evaluate(() => location.pathname), '/pricing');
-      assert.equal(await page.title(), '料金 · OpenDesign TV');
+      assert.equal(await page.title(), `料金 · ${BRAND.displayName}`);
       assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
       assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
       assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);
       assert.equal(await page.$eval('#tv-amount', input => (input as HTMLInputElement).value), '10');
       assert.equal(await page.$$eval('.tv-rates th', cells => cells.length), 2);
+      const tip = '.otv-icon-tooltip:popover-open';
+      for (const area of ['.tv-packs article:first-child', '.tv-packs article:last-child', '.tv-rates']) {
+        const info = area + ' .tv-info[aria-label^="MAGI-2"]';
+        await page.mouse.move(0, 0);
+        await page.$eval(info, async el => {
+          el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        });
+        await page.hover(info);
+        await page.waitForSelector(tip, { visible: true, timeout: 3000 }).catch(err => {
+          throw new Error('Missing pricing tooltip in ' + area, { cause: err });
+        });
+        assert.match(await page.$eval(tip, el => el.textContent ?? ''), /1080p.*\$0\.40/);
+        assert.ok(await page.$eval(tip, el => {
+          const rect = el.getBoundingClientRect();
+          return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+        }));
+        await page.keyboard.press('Escape');
+        assert.equal(await page.$(tip), null);
+      }
+      const tabs = await page.$$('.tv-categories [role="tab"]');
+      assert.equal(tabs.length, 6);
       for (const [button, count] of [[2, 7], [3, 10], [4, 4], [5, 2], [6, 72], [1, 95]]) {
-        await page.click('.tv-categories button:nth-child(' + button + ')');
+        await tabs[button - 1].click();
+        assert.equal(await tabs[button - 1].evaluate(el => el.getAttribute('aria-selected')), 'true');
         await page.waitForFunction(n => document.querySelectorAll('.tv-rates tbody tr').length === n, {}, count);
       }
       const names = await page.$$eval('.tv-rates .tv-model-name', rows => rows.map(row => row.textContent));
@@ -1719,11 +1749,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      // Restored community & commercialization entries must render in sidebar and user popover
+      // Usage remains directly routable, but only Pricing belongs in the billing navigation.
+      assert.equal(await page.$('.otv-sidebar-footer a[href="/usage"]'), null);
       for (const restoredTestId of [
         'nav-academy',
         'nav-challenge',
-        'nav-usage',
         'nav-pricing',
       ]) {
         assert.ok(

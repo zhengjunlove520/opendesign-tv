@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { lstat, readdir, readFile, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
@@ -11,6 +12,7 @@ export class InstallTransaction extends Transaction {
 
   constructor(home: string) {
     super(home, path.join(home, 'mcp-install'));
+    this.privateMode = 'required';
     this.installState = path.join(home, 'install-state.json');
   }
 
@@ -33,7 +35,7 @@ export class InstallTransaction extends Transaction {
       before === null || after === null || !before.equals(Buffer.from(after)));
     if (!changed.length) return;
     if (new Set(changed.map(c => c.file)).size !== changed.length) throw new Error('Overlapping MCP destinations');
-    await this.commit({}, {}, changed);
+    await this.commit({}, {}, changed.map(change => ({ ...change, private: true })));
   }
 }
 
@@ -72,6 +74,9 @@ export async function stageSkill(src: string, target: string, marker: object) {
     changes.push(await change(path.join(target, relative), bytes));
   }
   changes.push(await change(path.join(target, 'opentv-install.json'), jsonText({ ...marker, files })));
+  if (!existsSync(target)) {
+    for (const item of changes) item.newParentCount = path.relative(target, item.file).split(path.sep).length;
+  }
   return changes;
 }
 

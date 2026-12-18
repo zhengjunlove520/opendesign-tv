@@ -1,9 +1,13 @@
 import type { AppEvent, AppEventType } from '../shared/types.ts';
 
 export type EventListener = (event: AppEvent) => void;
+export type WorkflowOutcome = { failedNodes: number; succeededNodes: number; cancelledNodes: number };
 
 export class EventBus {
   private listeners: Set<EventListener> = new Set();
+  // MCP counts connected clients to decide if it must navigate the native window.
+  // Internal progress observers must never count as a client.
+  onJobProgress?: (event: AppEvent, outcome?: WorkflowOutcome) => void;
 
   subscribe(listener: EventListener): () => void {
     this.listeners.add(listener);
@@ -14,11 +18,13 @@ export class EventBus {
 
   emit(
     event: Omit<AppEvent, 'timestamp'> & { timestamp?: string },
+    outcome?: WorkflowOutcome,
   ): AppEvent {
     const fullEvent: AppEvent = {
       ...event,
       timestamp: event.timestamp ?? new Date().toISOString(),
     };
+    if (fullEvent.type === 'job:progress') this.onJobProgress?.(fullEvent, outcome);
     for (const listener of this.listeners) {
       try {
         listener(fullEvent);
@@ -45,8 +51,9 @@ export const eventBus = new EventBus();
 
 export function emitEvent(
   event: Omit<AppEvent, 'timestamp'> & { timestamp?: string },
+  outcome?: WorkflowOutcome,
 ): AppEvent {
-  return eventBus.emit(event);
+  return eventBus.emit(event, outcome);
 }
 
 // A request can be cancelled while the route is still loading its initial

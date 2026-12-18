@@ -22,6 +22,7 @@ import {
 } from '@/components/workbenches/videoeditor/timelineUtils';
 import { useAppStore } from '@/store/useAppStore';
 import { displayNodeLabel, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
+import { ReviewCaptions } from '../ReviewCaptions';
 import { NodeFrame } from './NodeFrame';
 
 type EditorQuickTemplate = 'montage' | 'talking-head' | 'drama-batch';
@@ -111,7 +112,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? api.getAssetFileUrl(activeProjectId, finalAsset)
     : '';
 
-  const { videoRef, mounted, togglePlay } = useInlineVideo(finalUrl);
+  const { videoRef, mounted, togglePlay } = useInlineVideo(finalUrl, selected);
   const selectAndPlay = (e: React.MouseEvent) => {
     ensureSelected();
     togglePlay(e);
@@ -288,7 +289,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const preview = () => {
     videoRef.current?.pause();
-    openMediaLightbox({ kind: 'video', url: finalUrl, title: displayNodeLabel(nodeData), subtitle: trackSummary });
+    openMediaLightbox({ kind: 'video', url: finalUrl, reviewCaptions: true, title: displayNodeLabel(nodeData), subtitle: trackSummary });
   };
 
   return (
@@ -325,7 +326,9 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               onPause={() => setPlaying(false)}
               onLoadedMetadata={(e) => syncNaturalDimensions(e.currentTarget, finalUrl)}
               onClick={selectAndPlay}
-            />
+            >
+              <ReviewCaptions src={finalUrl} inline />
+            </video>
           ) : (
             <MediaThumbnail src={finalUrl} kind="video" onClick={selectAndPlay} />
           )}
@@ -341,7 +344,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               type="button"
               variant="plain"
               className="otv-video-hud-btn"
-              onClick={togglePlay}
+              onClick={selectAndPlay}
               aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             >
               {playing ? <RiPauseLine size={12} aria-hidden="true" /> : <RiPlayLine size={12} aria-hidden="true" />}

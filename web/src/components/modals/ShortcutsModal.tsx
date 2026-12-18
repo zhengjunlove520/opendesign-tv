@@ -1,3 +1,4 @@
+import { ModalDialog, ModalTitle } from './ModalDialog';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -44,12 +45,11 @@ export function ShortcutsModal() {
   ];
 
   return (
-    <div className="otv-modal-backdrop" onClick={closeModal}>
-      <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onDismiss={closeModal} className="otv-modal otv-modal-sm">
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <RiKeyboardBoxLine size={16} />
-            <h2 className="otv-modal-title">{t.modals.shortcutsTitle}</h2>
+            <ModalTitle className="otv-modal-title">{t.modals.shortcutsTitle}</ModalTitle>
           </div>
           <IconButton
             type="button"
@@ -76,7 +76,6 @@ export function ShortcutsModal() {
             </div>
           ))}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

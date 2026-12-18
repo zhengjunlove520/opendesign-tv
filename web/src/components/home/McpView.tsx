@@ -1,3 +1,5 @@
+import { mcpConfigPreview } from '../../utils/mcpConfigPreview';
+import { BRAND, MAC_APP_NAME } from '@shared/brand';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { formatUserError } from '../../utils/errorDisplay';
 import { external, getHost } from '../../host';
@@ -22,13 +24,7 @@ import { OverwriteConfigIcon } from '@/components/common/ToolIcons';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import {
-  ApiError,
-  api,
-  type McpCheckResponse,
-  type McpClientConfig,
-  type McpToolCategory,
-} from '../../api/client';
+import { ApiError, api, type McpCheckResponse, type McpClientConfig, type McpToolCategory } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { normalizeTrackingHostId } from '@shared/tracking-config';
@@ -68,7 +64,7 @@ const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
     keywords: '诊断 自检 环境 健康 检查 doctor ffmpeg',
   },
   opentv_list_projects: {
-    summary: '列出本机所有 OpenDesign TV 短剧/漫剧项目与最近更新时间。',
+    summary: `列出本机所有 ${BRAND.displayName} 短剧/漫剧项目与最近更新时间。`,
     keywords: '项目 列表 目录 查看',
   },
   opentv_create_project: {
@@ -80,7 +76,7 @@ const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
     keywords: '打开 切换 活跃 项目',
   },
   opentv_open_preview: {
-    summary: '在浏览器或已连接的 OpenDesign TV 页面中直接聚焦并打开项目画布或指定视图。',
+    summary: `在浏览器或已连接的 ${BRAND.displayName} 页面中直接聚焦并打开项目画布或指定视图。`,
     keywords: '打开 预览 浏览器 跳转 聚焦 画布 preview studio',
   },
   opentv_export_project: {
@@ -198,43 +194,43 @@ const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
 };
 
 const RESOURCE_ZH_DESC: Record<string, string> = {
-  'opentv://skills/director': 'OpenDesign TV 导演总控规范：外部 Agent 如何编排画布节点与本地项目目录。',
+  'opentv://skills/director': `${BRAND.displayName} 导演总控规范：外部 Agent 如何编排画布节点与本地项目目录。`,
   'opentv://skills/short-drama': '9:16 竖屏短剧全流程指南：剧本 → 关键帧 → H3/HappyWan → 配音/BGM → FFmpeg 成片。',
   'opentv://skills/comic-drama': '国风/二次元漫剧制作指南：小说拆解 → 角色定妆 → 条漫分镜 → 动态成片。',
   'opentv://skills/sculta-3d': 'Sculta 纯 Rust 3D 预演指南：参数化搭景并将多视角参考图接入视频工作流。',
-  'opentv://project/current/canvas': '当前活跃 OpenDesign TV 项目与画布的实时 JSON 快照。',
+  'opentv://project/current/canvas': `当前活跃 ${BRAND.displayName} 项目与画布的实时 JSON 快照。`,
 };
 
 const FALLBACK_RESOURCES = [
   {
     uri: 'opentv://skills/director',
     name: 'opentv-director',
-    title: 'OpenDesign TV Director Playbook',
-    description: 'How coding agents operate an OpenDesign TV local folder & MCP tools to build infinite-canvas video workflows.',
+    title: `${BRAND.displayName} Director Playbook`,
+    description: `How coding agents operate an ${BRAND.displayName} local folder & MCP tools to build infinite-canvas video workflows.`,
   },
   {
     uri: 'opentv://skills/short-drama',
     name: 'opentv-short-drama',
-    title: 'OpenDesign TV Short Drama Playbook',
+    title: `${BRAND.displayName} Short Drama Playbook`,
     description: 'End-to-end 9:16 vertical short drama production playbook (script -> keyframes -> H3/HappyWan -> TTS/BGM -> FFmpeg).',
   },
   {
     uri: 'opentv://skills/comic-drama',
     name: 'opentv-comic-drama',
-    title: 'OpenDesign TV Motion Comic Playbook',
+    title: `${BRAND.displayName} Motion Comic Playbook`,
     description: 'End-to-end motion comic production playbook (novel -> character sheet -> panels -> motion video -> FFmpeg).',
   },
   {
     uri: 'opentv://skills/sculta-3d',
     name: 'opentv-3d-sculta',
-    title: 'OpenDesign TV 3D Blocking with Sculta',
+    title: `${BRAND.displayName} 3D Blocking with Sculta`,
     description: 'How to model parametric 3D scenes & props with Sculta-Pipe and wire multi-view renders into video workflows.',
   },
   {
     uri: 'opentv://project/current/canvas',
     name: 'current-canvas',
     title: 'Current Active Canvas JSON',
-    description: 'Live JSON snapshot of the active or most recently updated OpenDesign TV project and its active canvas.',
+    description: `Live JSON snapshot of the active or most recently updated ${BRAND.displayName} project and its active canvas.`,
   },
 ];
 
@@ -282,7 +278,8 @@ export function McpView() {
     if (!rawReason) {
       return isZh ? '启动器路径或内置 Skills 需要同步更新。' : 'Launcher or bundled skills need sync.';
     }
-    if (!isZh) return rawReason;
+    const staleSession = 'HTTP session authorization or address is stale.';
+    if (!isZh) return rawReason.replace(staleSession, t.plugins.staleSession);
     const parts: string[] = [];
     if (rawReason.includes('Managed launcher points to an older')) parts.push('受管启动器指向旧版路径');
     if (rawReason.includes('no longer exists')) parts.push('运行时路径已失效');
@@ -290,7 +287,8 @@ export function McpView() {
     if (rawReason.includes('current managed launcher')) parts.push('配置未指向当前受管启动器');
     if (rawReason.includes('HTTP endpoint')) parts.push('HTTP 端口与当前服务不一致');
     if (rawReason.includes('skills need sync')) parts.push('内置 Skills 需更新同步');
-    return parts.length > 0 ? `${parts.join('，')}。` : rawReason;
+    const other = parts.length ? `${parts.join('，')}。` : '';
+    return rawReason.includes(staleSession) ? t.plugins.staleSession + other : other || rawReason;
   };
 
   const openExternalDeeplink = async (url: string): Promise<{ ok: boolean; error?: string }> => {
@@ -340,10 +338,7 @@ export function McpView() {
       setCopiedId(id);
       schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } else {
-      pushToast(
-        isZh ? '自动复制失败，请手动选中文本复制' : 'Clipboard unavailable — please select and copy manually',
-        'error',
-      );
+      pushToast(t.plugins.copyFailed, 'error');
     }
   };
 
@@ -515,16 +510,13 @@ export function McpView() {
       : activeClient.stdioDeeplinkUrl ?? activeClient.deeplinkUrl
     : undefined;
 
-  const connectedCount = useMemo(
-    () =>
-      sortedClients.filter(
-        (c) =>
-          c.connection?.status === 'connected' ||
-          c.connection?.status === 'outdated' ||
-          c.connection?.status === 'handoff_ready',
-      ).length,
-    [sortedClients],
+  const failedHosts = [...new Set(mcpConfig?.failedHosts)].map(
+    id => sortedClients.find(client => client.hostId === id)?.name ?? id,
   );
+  const connectedCount = sortedClients.filter(({ connection }) =>
+    connection?.status === 'connected' || connection?.status === 'handoff_ready',
+  ).length;
+  const needsSync = sortedClients.some(client => client.connection?.status === 'outdated');
   const availableSkillCount = mcpConfig?.availableSkills?.length ?? 4;
   const activeInstalledSkillCount = activeConn?.installedSkills?.length ?? 0;
 
@@ -580,7 +572,7 @@ export function McpView() {
           conflict: isConflict,
           message: isConflict
             ? isZh
-              ? '检测到已有非 OpenDesign TV 托管的 opentv 配置，已暂停写入以防误覆盖。'
+              ? `检测到已有非 ${BRAND.displayName} 托管的 opentv 配置，已暂停写入以防误覆盖。`
               : 'An unmanaged "opentv" entry already exists and was left untouched.'
             : `${client.name}: ${error instanceof Error ? error.message : String(error)}`,
         },
@@ -635,15 +627,11 @@ export function McpView() {
         setSyncNotice({
           ok: false,
           message: isZh
-            ? '请先将 OpenDesign TV.app移至「应用程序」并重新打开，再重试同步。'
-            : 'Move OpenDesign TV.app to /Applications and relaunch before syncing.',
+            ? `请先将 ${MAC_APP_NAME}移至「应用程序」并重新打开，再重试同步。`
+            : `Move ${MAC_APP_NAME} to /Applications and relaunch before syncing.`,
         });
       } else if (s.failedHosts?.length) {
-        setSyncNotice({
-          ok: false,
-          message: isZh ? `以下宿主同步失败，请检查配置。 ${s.failedHosts.join('、')}`
-            : `Could not sync these hosts. Check their configuration. ${s.failedHosts.join(', ')}`,
-        });
+        setSyncNotice({ ok: false, message: `${s.failedHosts.join(', ')}. ${t.plugins.syncRetry}` });
       } else if (s.synced) {
         setSyncNotice({
           ok: true,
@@ -755,14 +743,22 @@ export function McpView() {
   }, [searchMatchedTools, toolCategory]);
 
   const starterPrompt = isZh
-    ? '帮我检查 OpenDesign TV 本地环境，并列出当前项目。'
-    : 'Check my OpenDesign TV local setup and list current projects.';
+    ? `帮我检查 ${BRAND.displayName} 本地环境，并列出当前项目。`
+    : `Check my ${BRAND.displayName} local setup and list current projects.`;
 
   const isManualOnly =
     Boolean(activeClient) &&
     activeClient.supportsOneClickSetup === false &&
     !activeDeeplinkUrl &&
     !activeIsNativePlugin;
+
+  const syncButton = (
+    <Button type="button" variant="ghost" size="xs" loading={syncingAll} disabled={anyHostBusy}
+      icon={syncingAll ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
+      onClick={() => void syncAllHosts()} data-testid="mcp-sync-all-btn">
+      <span>{isZh ? '同步' : 'Sync'}</span>
+    </Button>
+  );
 
   return (
     <div className="otv-mcp-page" data-testid="mcp-hub-view">
@@ -774,8 +770,8 @@ export function McpView() {
         </h1>
         <div className="otv-page-subtitle">
           {isZh
-            ? '让外部编码 Agent 本地直连操控 OpenDesign TV 画布。'
-            : 'Let external coding Agents control OpenDesign TV locally via MCP.'}
+            ? `让外部编码 Agent 本地直连操控 ${BRAND.displayName} 画布。`
+            : `Let external coding Agents control ${BRAND.displayName} locally via MCP.`}
         </div>
       </div>
 
@@ -791,34 +787,30 @@ export function McpView() {
           }
           description={
             isZh
-              ? '请先将 OpenDesign TV.app拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。'
-              : 'Move OpenDesign TV.app to /Applications and relaunch before connecting local Agents.'
+              ? `请先将 ${MAC_APP_NAME}拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。`
+              : `Move ${MAC_APP_NAME} to /Applications and relaunch before connecting local Agents.`
           }
         />
       )}
 
+      {failedHosts.length > 0 && (
+        <Alert variant="warning" data-testid="mcp-sync-failures" className="w-full"
+          title={failedHosts.join(', ')} description={syncNotice?.ok === false ? syncNotice.message : t.plugins.syncRetry} action={syncButton} />
+      )}
+
       {/* Master-Detail Setup Card */}
-      {activeClient && (
+      {activeClient && (mcpConfig || getHost().surface !== 'desktop') && (
         <section className="otv-card otv-mcp-split" data-testid="mcp-setup-wizard">
           {/* Left Host List */}
           <aside className="otv-mcp-rail" data-testid="mcp-host-matrix">
-            {connectedCount > 0 && (
+            {(connectedCount > 0 || (needsSync && !failedHosts.length)) && (
               <div className="otv-mcp-rail-bar">
-                <span className="otv-badge otv-badge-success">
-                  {isZh ? `${connectedCount} 已连接` : `${connectedCount} Connected`}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  loading={syncingAll}
-                  disabled={anyHostBusy}
-                  icon={syncingAll ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
-                  onClick={() => void syncAllHosts()}
-                  data-testid="mcp-sync-all-btn"
-                >
-                  <span>{isZh ? '同步' : 'Sync'}</span>
-                </Button>
+                {connectedCount > 0 && (
+                  <span className="otv-badge otv-badge-success">
+                    {isZh ? `${connectedCount} 已连接` : `${connectedCount} Connected`}
+                  </span>
+                )}
+                {!failedHosts.length && syncButton}
               </div>
             )}
 
@@ -888,7 +880,7 @@ export function McpView() {
           {/* Right Focused Detail Pane */}
           <div className="otv-mcp-detail">
             <div className="otv-mcp-detail-main">
-              {syncNotice && (
+              {syncNotice && !failedHosts.length && (
                 <Alert
                   variant={syncNotice.ok ? 'success' : 'error'}
                   className="w-full rounded-xl"
@@ -946,8 +938,8 @@ export function McpView() {
                 <>
                   <div className="otv-mcp-note">
                     {isZh
-                      ? '在 DeepSeek Harness 中以原生侧边栏插件运行 OpenDesign TV。'
-                      : 'Run OpenDesign TV as a native sidebar plugin inside DeepSeek Harness.'}
+                      ? `在 DeepSeek Harness 中以原生侧边栏插件运行 ${BRAND.displayName}。`
+                      : `Run ${BRAND.displayName} as a native sidebar plugin inside DeepSeek Harness.`}
                   </div>
                   <div className="otv-kv-copy">
                     <code title={activeClient.nativePlugin.startCommand}>
@@ -992,7 +984,7 @@ export function McpView() {
                   {activeConnStatus === 'external_conflict' && (
                     <div className="otv-mcp-note">
                       {isZh
-                        ? '检测到已有非 OpenDesign TV 托管的同名配置，默认保留未改动。'
+                        ? `检测到已有非 ${BRAND.displayName} 托管的同名配置，默认保留未改动。`
                         : 'An unmanaged "opentv" entry exists and was left untouched.'}
                     </div>
                   )}
@@ -1050,9 +1042,7 @@ export function McpView() {
                               ? '连接中...'
                               : 'Connecting...'
                             : activeConnStatus === 'outdated'
-                              ? isZh
-                                ? '一键修复'
-                                : 'Repair'
+                              ? t.plugins.repair
                               : activeConnStatus === 'connected'
                                 ? isZh
                                   ? '重新同步'
@@ -1193,7 +1183,7 @@ export function McpView() {
                     />
                   )}
 
-                  {isManualOnly && <pre className="otv-code-block">{activeConfigText}</pre>}
+                  {isManualOnly && <pre className="otv-code-block">{mcpConfigPreview(activeConfigText)}</pre>}
 
                   {/* Single Clean 1-Line Verification Prompt */}
                   <div className="otv-mcp-verify-block">
@@ -1270,11 +1260,11 @@ export function McpView() {
                         <div className="otv-subtle otv-mcp-transport-desc">
                           {setupTransport === 'stdio'
                             ? isZh
-                              ? '受管 Stdio 使用桌面密钥或账号时，请保持 OpenDesign TV 运行。升级后请重新连接 MCP。'
-                              : 'Keep OpenDesign TV open to use desktop keys or sign-in over stdio. Reconnect MCP after upgrading.'
-                            : isZh
-                              ? `HTTP (:${endpointPort})：需保持 OpenDesign TV 运行。`
-                              : `HTTP (:${endpointPort}): requires OpenDesign TV running.`}
+                              ? `受管 Stdio 使用桌面密钥或账号时，请保持 ${BRAND.displayName} 运行。升级后请重新连接 MCP。`
+                              : `Keep ${BRAND.displayName} open to use desktop keys or sign-in over stdio. Reconnect MCP after upgrading.`
+                            : activeConfigText.includes('Bearer ')
+                              ? <span data-testid="mcp-session-note">{t.plugins.httpSession}</span>
+                              : t.plugins.httpAvailability}
                         </div>
                       </div>
                       <Tabs
@@ -1342,7 +1332,7 @@ export function McpView() {
                         <div className="otv-mcp-field-label">
                           {activeClient.format.toUpperCase()}
                         </div>
-                        <pre className="otv-code-block">{activeConfigText}</pre>
+                        <pre className="otv-code-block">{mcpConfigPreview(activeConfigText)}</pre>
                       </div>
                     )}
 
@@ -1357,9 +1347,10 @@ export function McpView() {
                             size="xs"
                             className="otv-mcp-copy-btn"
                             icon={copiedId === 'endpoint' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
-                            onClick={() => void copyText('endpoint', endpointUrl)}
+                            disabled={!activeClient.httpConfigText}
+                            onClick={() => activeClient.httpConfigText && void copyText('endpoint', activeClient.httpConfigText)}
                           >
-                            <span>{copiedId === 'endpoint' ? t.app.copied : t.app.copy}</span>
+                            <span>{copiedId === 'endpoint' ? t.app.copied : t.plugins.copyConfig}</span>
                           </Button>
                         </div>
                       </div>
@@ -1654,8 +1645,8 @@ export function McpView() {
                 {resources.map((res) => {
                   const desc = isZh ? RESOURCE_ZH_DESC[res.uri] ?? res.description : res.description;
                   const promptText = isZh
-                    ? `请先读取 OpenDesign TV MCP 资源 ${res.uri}，然后按其中的规范协助我完成当前创作任务。`
-                    : `Read the OpenDesign TV MCP resource ${res.uri} first, then follow it to assist with my workflow.`;
+                    ? `请先读取 ${BRAND.displayName} MCP 资源 ${res.uri}，然后按其中的规范协助我完成当前创作任务。`
+                    : `Read the ${BRAND.displayName} MCP resource ${res.uri} first, then follow it to assist with my workflow.`;
                   return (
                     <div key={res.uri} className="otv-mcp-resource-card">
                       <div className="otv-form-row otv-mcp-resource-row">

@@ -1,5 +1,9 @@
+import { compression, compressedStream } from './archive-output.ts';
+import { isWorkflowSource } from '../../shared/media-refs.ts';
+import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
-import { archiveEntries, extractFile, readDocument, withArchive } from './archive-reader.ts';
+import { archiveEntries, extractFile, isSafeArchiveRelativePath, readDocument, withArchive } from './archive-reader.ts';
+import { addHiddenInteractivePosterFiles, collectInteractiveArchiveRecords, extractInteractiveArchiveStories, writeInteractiveArchiveStory } from './archive-interactive.ts';
 export { MAX_ARCHIVE_BYTES } from './archive-reader.ts';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -22,13 +26,7 @@ import type {
 import { isExternalAssetUrl, isSafeRelativeAssetPath, timelineThumbnailUrl } from '../../shared/asset-urls.ts';
 import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './session-files.ts';
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
-import {
-  ProjectStore,
-  isCanonicalProjectId,
-  readJsonFile,
-  sanitizeFilename,
-  writeJsonAtomic,
-} from './store.ts';
+import { ProjectStore, isCanonicalProjectId, sanitizeFilename, writeJsonAtomic } from './store.ts';
 import {
   assetIndexDocument,
   MalformedProjectFileError,
@@ -36,14 +34,6 @@ import {
   PROJECT_SCHEMA_VERSION,
   readProjectFile,
 } from './schema.ts';
-
-function isSafeArchiveRelativePath(rel: string): boolean {
-  if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
-    return false;
-  }
-  const parts = rel.split('/');
-  return parts.every((part) => part !== '' && part !== '.' && part !== '..');
-}
 
 function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | undefined {
   let session: AgentSession;
@@ -179,6 +169,7 @@ async function addDirectoryToZip(
   relPrefix: string,
   serialize: (value: unknown) => string,
   opts: {
+    signal?: AbortSignal;
     canvasFiles?: Set<string>;
     skipFiles?: Set<string>;
     includeAsset?: (rel: string) => boolean;
@@ -189,6 +180,7 @@ async function addDirectoryToZip(
   if (!existsSync(absDir)) return;
   const entries = await readdir(absDir, { withFileTypes: true });
   for (const entry of entries) {
+    opts.signal?.throwIfAborted();
     if (entry.name.startsWith('.') || entry.name === 'node_modules') {
       continue;
     }
@@ -206,7 +198,7 @@ async function addDirectoryToZip(
         }
         // Open each input only as JSZip consumes it, even with thousands of clips.
         zipFolder.file(rel, Readable.from((async function* () {
-          yield* createReadStream(full);
+          yield* createReadStream(full, { signal: opts.signal });
         })(), { objectMode: false }));
       } else if (opts.canvasFiles && (rel.endsWith('.canvas.json') || opts.canvasFiles.has(rel))) {
         const canvas = storedCanvas(await readProjectFile('canvas', full));
@@ -215,8 +207,6 @@ async function addDirectoryToZip(
       } else if (rel.startsWith('sessions/') && rel.endsWith('.json')) {
         const session = sessionDocument(await readFile(full));
         if (session !== undefined) zipFolder.file(rel, serialize(session));
-      } else if (rel.endsWith('.json')) {
-        zipFolder.file(rel, serialize(await readJsonFile(full)));
       }
     }
   }
@@ -325,6 +315,7 @@ async function projectArchive(
   projectId: string,
   optsOrMode: ProjectExportOptions | ArchiveMode = {},
   canAccessProject?: (id: string) => boolean,
+  signal?: AbortSignal,
 ) {
   const opts: ProjectExportOptions = typeof optsOrMode === 'string'
     ? { includeSessions: optsOrMode === 'backup-with-sessions' }
@@ -394,6 +385,7 @@ async function projectArchive(
   }
 
   for (const rel of canvasRelFiles) {
+    signal?.throwIfAborted();
     const abs = path.join(project.rootDir, rel);
     if (!existsSync(abs)) continue;
     const normalized = storedCanvas(await readProjectFile('canvas', abs));
@@ -449,6 +441,7 @@ async function projectArchive(
     processedCanvases.push({ rel, canvas: processedCanvas });
     processedCanvasFiles.add(rel);
   }
+  const interactiveRecords = await collectInteractiveArchiveRecords(project.rootDir, mode === 'lightweight' ? referencedPaths : undefined, signal);
 
   const assetsIndexPath = path.join(project.rootDir, 'assets-index.json');
   let mergedIndex: Record<string, AssetItem> | undefined;
@@ -492,15 +485,16 @@ async function projectArchive(
   // The directory walk skips child symlinks but still needs a trusted root.
   await store.resolveAssetAbsolutePath(projectId, 'assets');
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize, {
-    includeAsset: mode === 'lightweight' ? (rel) => referencedPaths.has(rel) : undefined,
+    signal, includeAsset: mode === 'lightweight' ? (rel) => referencedPaths.has(rel) : undefined,
   });
+  await addHiddenInteractivePosterFiles(rootFolder, store, projectId, interactiveRecords, signal);
 
   for (const { absPath, targetRelPath } of inlinedAssets.values()) {
     if (rootFolder.file(targetRelPath)) throw new Error('Conflicting shared asset path in archive');
     rootFolder.file(
       targetRelPath,
       Readable.from((async function* () {
-        yield* createReadStream(absPath);
+        yield* createReadStream(absPath, { signal });
       })(), { objectMode: false }),
     );
   }
@@ -511,21 +505,22 @@ async function projectArchive(
     rootFolder.file(rel, serialize(canvas));
   }
   await addDirectoryToZip(rootFolder, project.rootDir, 'canvases', serialize, {
-    canvasFiles: listedCanvasFiles,
+    signal, canvasFiles: listedCanvasFiles,
     skipFiles: processedCanvasFiles,
     missing: missingAssets,
   });
+  for (const { rel, story } of interactiveRecords) rootFolder.file(rel, serialize(story));
   if (missingAssets.length) throw new MissingArchiveAssetsError(missingAssets);
   // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
   if (includeSessions) {
-    await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
+    await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize, { signal });
     // Overlay current sessions by filename in the existing portable layout.
     // Never include other agent state or copy session JSON without redaction.
     const runtimeDir = path.join(project.rootDir, RUNTIME_SESSIONS);
     if (existsSync(runtimeDir)) {
       for (const entry of await readdir(runtimeDir, { withFileTypes: true })) {
         if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
-        const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name)));
+        const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name), { signal }));
         if (session && `${session.id}.json` === entry.name && Array.isArray(session.messages)) {
           rootFolder.file(`${PORTABLE_SESSIONS}/${entry.name}`, serialize(session));
         }
@@ -535,10 +530,8 @@ async function projectArchive(
     await addWorkflowRecords(rootFolder, project, serialize);
   }
 
-  return { zip, filename: `${slug}.opendesign-tv.zip` };
+  return { zip, filename: `${slug}${BRAND.internal.primaryArchiveExt}` };
 }
-
-const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
 
 export async function exportProjectZip(
   store: ProjectStore,
@@ -556,23 +549,17 @@ export async function streamProjectZip(
   progress: (percent: number) => void,
   optsOrMode?: ProjectExportOptions | ArchiveMode,
   canAccessProject?: (id: string) => boolean,
+  signal?: AbortSignal,
 ) {
-  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject);
-  let last = 0;
-  const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
-    const step = Math.min(95, Math.floor(percent / 5) * 5);
-    if (step > last) {
-      last = step;
-      progress(step);
-    }
-  });
-  return { filename, stream };
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject, signal);
+  signal?.throwIfAborted();
+  return { filename, stream: compressedStream(zip, progress) };
 }
 
 async function parseArchiveZip(zip: ZipFile) {
   const fileMap = await archiveEntries(zip);
   const meta = fileMap.get('project.json');
-  if (!meta) throw new Error('Invalid OpenDesign TV archive: missing project.json');
+  if (!meta) throw new Error(`Invalid ${BRAND.displayName} archive: missing project.json`);
   const parsedMeta = parseProjectFile('project', (await readDocument(zip, meta)).toString('utf8'));
   // Legacy bundles may carry tasks belonging to the exporting account.
   delete parsedMeta.videoOrders;
@@ -586,7 +573,9 @@ async function parseArchiveZip(zip: ZipFile) {
   for (const name of canvasFiles) {
     if (!isSafeArchiveRelativePath(name)) throw new Error('Invalid canvas path in archive');
   }
-  let metadataBytes = meta.uncompressedSize + (assetsIndexBuf?.uncompressedSize ?? 0);
+  const interactiveExtracted = await extractInteractiveArchiveStories(zip, fileMap, meta.uncompressedSize + (assetsIndexBuf?.uncompressedSize ?? 0));
+  const interactiveStories = interactiveExtracted.stories;
+  let metadataBytes = interactiveExtracted.metadataBytes;
   for (const [name, entry] of fileMap) {
     if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
       metadataBytes += entry.uncompressedSize;
@@ -595,8 +584,9 @@ async function parseArchiveZip(zip: ZipFile) {
       collectCanvasReferencedPaths(canvas, localPaths);
       canvases.set(name, canvas);
     } else if (name !== 'project.json' && name !== 'assets-index.json' && !name.startsWith('assets/') &&
-        !SESSION_DIRECTORIES.some(dir => name.startsWith(dir + '/') && name.endsWith('.json'))) {
-      throw new Error('Unsupported path in archive: ' + name);
+        !interactiveStories.has(name) && !SESSION_DIRECTORIES.some(dir => name.startsWith(dir + '/') && name.endsWith('.json'))) {
+      // Hand-packed projects can include reports, previews and private state.
+      fileMap.delete(name);
     }
   }
   for (const name of canvasFiles) {
@@ -652,7 +642,7 @@ async function parseArchiveZip(zip: ZipFile) {
     }),
   });
   for (const [name, doc] of canvases) canvases.set(name, clearPackagedSourceIds(doc));
-  return { fileMap, parsedMeta, parsedIndex, canvases };
+  return { fileMap, parsedMeta, parsedIndex, canvases, interactiveStories };
 }
 
 function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
@@ -686,7 +676,7 @@ export async function importProjectZip(
 async function importProject(
   store: ProjectStore, zip: ZipFile, opts: { name?: string; onProgress?: (percent: number) => void; signal?: AbortSignal },
 ) {
-  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zip);
+  const { fileMap, parsedMeta, parsedIndex, canvases, interactiveStories } = await parseArchiveZip(zip);
   const missingAssets: MissingArchiveAsset[] = [];
   for (const canvas of canvases.values()) {
     checkCanvasAssets(canvas, name => fileMap.has(name), missingAssets, true);
@@ -720,6 +710,8 @@ async function importProject(
         await writeJsonAtomic(targetPath, sanitized);
         continue;
       }
+
+      if (await writeInteractiveArchiveStory(interactiveStories, relName, targetPath, newProjectId)) continue;
 
       if (SESSION_DIRECTORIES.some((dir) => relName.startsWith(`${dir}/`)) && relName.endsWith('.json')) {
         const session = sessionDocument(await readDocument(zip, data), newProjectId);
@@ -828,7 +820,7 @@ async function importCanvas(
     (activeRef ? canvases.get(activeRef.file) : undefined) ??
     [...canvases.values()][0];
   if (!sourceCanvas) {
-    throw new Error('Invalid OpenDesign TV template archive: no canvas found');
+    throw new Error(`Invalid ${BRAND.displayName} template archive: no canvas found`);
   }
 
   // Copy bundle assets into the target project directory without clobbering existing files.
@@ -866,15 +858,11 @@ async function importCanvas(
   const remappedNodes = sourceCanvas.nodes.map((node) => {
     const newId = `node-${randomUUID().slice(0, 8)}`;
     idMap.set(node.id, newId);
-    const clonedData = structuredClone(node.data);
-    clonedData.status = 'idle';
-    delete clonedData.lastJobId;
-    delete clonedData.errorMessage;
-    return {
-      ...structuredClone(node),
-      id: newId,
-      data: clonedData,
-    };
+    const cloned = structuredClone(node);
+    if (!isWorkflowSource(sourceCanvas, node)) cloned.data.status = 'idle';
+    delete cloned.data.lastJobId;
+    delete cloned.data.errorMessage;
+    return { ...cloned, id: newId };
   });
   const remappedEdges = sourceCanvas.edges
     .filter((edge) => idMap.has(edge.source) && idMap.has(edge.target))

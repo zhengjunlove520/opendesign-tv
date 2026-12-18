@@ -1,14 +1,14 @@
 # Template Creator Acknowledgements / 模板原作者致谢名单
 
-We are grateful to all the creators, studios, and channels whose work inspired or is referenced in the OpenDesign TV template catalog (**194 active templates**, excluding hidden entries). Within each section, entries are listed alphabetically/by name and are in no particular order of preference.
+We are grateful to all the creators, studios, and channels whose work inspired or is referenced in the OpenTV template catalog (**194 active templates**, excluding hidden entries). Within each section, entries are listed alphabetically/by name and are in no particular order of preference.
 
-感谢以下创作者、工作室与内容频道为 OpenDesign TV 模板库（共 **194 套**展示中模板，已排除隐藏条目）提供的精彩作品与创作灵感。同类内按名称排序，不分先后。
+感谢以下创作者、工作室与内容频道为 OpenTV 模板库（共 **194 套**展示中模板，已排除隐藏条目）提供的精彩作品与创作灵感。同类内按名称排序，不分先后。
 
 > **Copyright & Removal Notice / 版权与更正移除声明**
 >
-> All copyrights and rights to third-party videos, artwork, prompts, and workflow templates remain with their **original creators and rights holders** — they are **not** licensed under this repository's Apache-2.0 code license. If you are a creator or rights holder and would like to **update attribution, add a link, or request immediate removal**, please [open a GitHub Issue](https://github.com/nexu-io/opendesign-tv/issues) or reach out in our [Discord community](https://discord.com/invite/M7NnHS9gNa), and we will handle it promptly.
+> All copyrights and rights to third-party videos, artwork, prompts, and workflow templates remain with their **original creators and rights holders** — they are **not** licensed under this repository's Apache-2.0 code license. If you are a creator or rights holder and would like to **update attribution, add a link, or request immediate removal**, please [open a GitHub Issue](https://github.com/nexu-io/opentv/issues) or reach out in our [Discord community](https://discord.com/invite/M7NnHS9gNa), and we will handle it promptly.
 >
-> 所有第三方模板、视频、封面与提示词的版权均归其**原作者与权利人**所有，**不**随本仓库代码按 Apache-2.0 协议开源。如您是原作者或权利人，希望**更正署名、补充主页链接或要求立即下架移除**，请通过 [GitHub Issue](https://github.com/nexu-io/opendesign-tv/issues) 或 [Discord 社区](https://discord.com/invite/M7NnHS9gNa) 联系我们，我们将第一时间处理。
+> 所有第三方模板、视频、封面与提示词的版权均归其**原作者与权利人**所有，**不**随本仓库代码按 Apache-2.0 协议开源。如您是原作者或权利人，希望**更正署名、补充主页链接或要求立即下架移除**，请通过 [GitHub Issue](https://github.com/nexu-io/opentv/issues) 或 [Discord 社区](https://discord.com/invite/M7NnHS9gNa) 联系我们，我们将第一时间处理。
 
 ---
 

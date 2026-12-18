@@ -1,8 +1,5 @@
-# Channel-specific appId, protocols, fileAssociations and shortcuts.
+# Brand and channel settings are merged with these platform defaults.
 extends: file:scripts/channel.cjs
-productName: OpenDesign TV
-copyright: Copyright © OpenTV Contributors
-artifactName: OpenDesign-TV-${version}-${os}-${arch}.${ext}
 
 publish:
   provider: generic
@@ -33,13 +30,16 @@ extraResources:
     filter:
       - "**/*"
       - "!THIRD_PARTY_LICENSES"
+      - "!localizations/**"
       - "!**/*.map"
     to: app-server
   - from: ../skills
     to: app-server/skills
   - from: ../scripts/local-h3
     to: app-server/scripts/local-h3
-    filter: [doctor-h3.mjs, fl2va.json, weights.mjs]
+    filter: [doctor-h3.mjs, display.mjs, fl2va.json, weights.mjs]
+  - from: ../server/scripts
+    to: app-server/server/scripts
   - from: ../web/dist
     to: app-server/web/dist
     filter: ["**/*", "!og-image*.png", "!robots.txt", "!sitemap.xml", "!**/*.map"]
@@ -64,8 +64,11 @@ mac:
   # Qualify English for the resource matcher on all targets. Bare en also
   # keeps en_GB.lproj and en-GB.pak. en-US still matches macOS en.lproj.
   electronLanguages: &resourceLanguages [en-US, zh_CN, ja, ko]
+  extraResources:
+    - from: .stage/localizations
+      filter: ["*.lproj/InfoPlist.strings"]
   # ShipIt relaunches from the installed path. Keep its executable identity
-  # independent of the display name and the DMG's OpenDesign TV.app filename.
+  # independent of the display name and the DMG's bundle filename.
   extendInfo:
     CFBundleExecutable: OpenTV
     CFBundleLocalizations: *uiLanguages
@@ -111,13 +114,9 @@ win:
       arch:
         - x64
 
-portable:
-  artifactName: OpenDesign-TV-${version}-${os}-${arch}-portable.${ext}
-
 nsis:
   differentialPackage: store-asar
   include: build/installer.nsh
-  artifactName: OpenDesign-TV-${version}-${os}-${arch}-setup.${ext}
   perMachine: false
   oneClick: false
   allowToChangeInstallationDirectory: true
@@ -130,7 +129,6 @@ linux:
   syncDesktopName: true
   icon: build/icon.png
   category: Video
-  maintainer: OpenTV <maintainers@opentv.dev>
   target:
     - target: AppImage
       arch:

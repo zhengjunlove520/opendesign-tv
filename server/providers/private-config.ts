@@ -7,6 +7,18 @@ import { atomicWrite, readBytes, restrictWindows } from '../agent-models/engine/
 // Every newly created file still gets its own protected ACL before writing.
 const prepared = new Map<string, { identity: string; ready: Promise<void> }>();
 const windows = process.platform === 'win32';
+let nativeDirectoryAcl: ((directory: string) => boolean) | undefined;
+
+export function installWindowsDirectoryAcl(restrict: (directory: string) => boolean) {
+  nativeDirectoryAcl = restrict;
+}
+
+async function protectDirectory(dir: string) {
+  if (!nativeDirectoryAcl) return restrictWindows(dir, undefined, true);
+  if (nativeDirectoryAcl(path.toNamespacedPath(dir)) !== true) {
+    throw new Error('Cannot restrict access to the private directory.');
+  }
+}
 
 // Check every managed component before recursive mkdir can follow a link.
 async function checkParents(dir: string) {
@@ -32,7 +44,7 @@ export async function preparePrivateDirectory(dir: string) {
   const identity = [entry.dev, entry.ino, entry.birthtimeMs].join('/');
   const previous = prepared.get(dir);
   if (previous?.identity === identity) return previous.ready;
-  const ready = restrictWindows(dir, undefined, true);
+  const ready = protectDirectory(dir);
   prepared.set(dir, { identity, ready });
   try {
     await ready;

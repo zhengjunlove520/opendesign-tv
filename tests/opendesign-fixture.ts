@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
-import type { LaunchOptions } from 'puppeteer-core';
+import type { LaunchOptions, Page } from 'puppeteer-core';
 import { launchBrowser } from './helpers/browser.ts';
 import { clearAgentDiscoveryCache, waitForAgentDiscoveryIdle } from '../server/agents/discovery.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
@@ -57,4 +57,27 @@ export function manageOpenDesignFixture(t: TestContext, home: string) {
       return browser;
     },
   };
+}
+
+// A successful canvas PUT precedes the renderer's IndexedDB cleanup. Reloading
+// between them leaves a recoverable draft and opens a modal on the next page.
+export async function reloadSavedCanvas(page: Page) {
+  await page.waitForFunction(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('opentv-canvas-drafts');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      // This browser context contains a single project and canvas.
+      const count = db.transaction('drafts').objectStore('drafts').count();
+      return await new Promise<boolean>((resolve, reject) => {
+        count.onsuccess = () => resolve(count.result === 0);
+        count.onerror = () => reject(count.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+  await page.reload({ waitUntil: 'networkidle2' });
 }

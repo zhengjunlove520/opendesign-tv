@@ -47,6 +47,32 @@ function setupWindow(t, path) {
   return { window, streams, requests, release };
 }
 
+test('a failed formatter import leaves the shell ready for another mount', async t => {
+  const basePath = '/studios/test-tv';
+  const { window } = setupWindow(t, basePath);
+  const shell = createFakeHost({ product: manifest.name, basePath });
+  const el = window.document.createElement('div');
+  const { mount } = await import('@opendesignai/opentv/App');
+  let attempts = 0;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (/\/errorDisplay-[^/]+\.js$/.test(specifier)) {
+        attempts++;
+        throw new Error('Loading chunk errorDisplay failed');
+      }
+      return next(specifier, context);
+    },
+  });
+  try {
+    await assert.rejects(mount(el, shell.context()), /Loading chunk errorDisplay failed/);
+    assert.ok(attempts > 1);
+    assert.equal(el.childNodes.length, 0);
+    assert.equal(shell.activeSubscriptions(), 0);
+  } finally {
+    hooks.deregister();
+  }
+});
+
 test('the built product mounts twice below the supplied basename and releases its resources', async (t) => {
   const basePath = '/studios/test-tv';
   const { window, streams, requests, release } = setupWindow(t, basePath + '/projects?hostChrome=1');
@@ -170,6 +196,15 @@ async function waitFor(read) {
   }
   assert.fail('Timed out waiting for the mounted product');
 }
+
+test('the mounted product omits standalone outbound attribution parameters', async () => {
+  const dist = new URL('./dist/', import.meta.url);
+  for (const name of await readdir(dist)) {
+    if (!name.endsWith('.js')) continue;
+    const source = await readFile(new URL(name, dist), 'utf8');
+    assert.equal(source.includes('od_entry_source'), false, name);
+  }
+});
 
 test('entry CSS keeps Stage3D and shared balance cards while loading route-specific styles on demand', async () => {
   const dist = new URL('./dist/', import.meta.url);

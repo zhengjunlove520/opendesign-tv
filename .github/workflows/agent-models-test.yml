@@ -129,6 +129,12 @@ jobs:
         run: |
           node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
           node scripts/test-offline.mjs --agents
+      - name: Report offline test history
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/offline-history
+        with:
+          suite: agents-${{ runner.os }}
       - name: Upload test log and browser screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

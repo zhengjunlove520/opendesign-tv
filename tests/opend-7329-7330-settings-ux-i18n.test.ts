@@ -11,8 +11,10 @@ import { createServer } from '../server/index.ts';
 import {
   formatLocalH3HardwareBadge,
   formatLocalH3Summary,
+  getLocalH3SystemRequirementsCopy,
   resolveLocalH3RecommendationCode,
 } from '../web/src/i18n/local-h3.ts';
+import { storageText } from '../shared/storage.ts';
 import { settingsNav } from '../web/src/i18n/settings-nav.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -244,6 +246,99 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     assert.equal(formatLocalH3HardwareBadge(nvidiaHw, 'en-US'), 'NVIDIA GeForce RTX 4090 · 24 GB VRAM (SM 8.9)');
     assert.equal(formatLocalH3HardwareBadge(cpuOnly.hardware, 'zh-CN'), 'Intel Core i7-13700K · 32 GB 内存');
     assert.equal(formatLocalH3HardwareBadge(cpuOnly.hardware, 'en-US'), 'Intel Core i7-13700K · 32 GB RAM');
+
+    // 7b. Low-VRAM Vulkan GPU (RTX 2060 6GB / AMD RX 9060 XT) recommends h3-ncnn-vulkan
+    const amdHw: LocalH3HardwareInfo = {
+      platform: 'win32',
+      arch: 'x64',
+      totalRamGb: 16,
+      freeDiskGb: 300,
+      gpuVendor: 'amd',
+      gpuName: 'AMD Radeon RX 9060 XT',
+      vramGb: 16,
+      appleSilicon: false,
+    };
+    const amdRec = makeReport(amdHw, { recommendedEngine: 'h3-ncnn', canRunLocally: true });
+    assert.equal(resolveLocalH3RecommendationCode(amdRec), 'vulkan_h3ncnn_recommended');
+    assert.ok(formatLocalH3Summary(amdRec, 'zh-CN').includes('h3-ncnn-vulkan'));
+    assert.ok(formatLocalH3Summary(amdRec, 'en-US').includes('4 GB RAM + 6 GB VRAM'));
+    assert.equal(formatLocalH3HardwareBadge(amdHw, 'zh-CN'), 'AMD Radeon RX 9060 XT · 16 GB 显存 · Vulkan');
+    assert.equal(formatLocalH3HardwareBadge(amdHw, 'en-US'), 'AMD Radeon RX 9060 XT · 16 GB VRAM · Vulkan');
+
+    // 8. System requirements table localization across all 4 supported locales
+    const reqExpectations = [
+      { locale: 'zh-CN', title: '系统配置要求', specHeader: '配置项', minHeader: '最低（可运行）', recHeader: '推荐（流畅）', linuxTab: 'Linux / 远程' },
+      { locale: 'en-US', title: 'System Requirements', specHeader: 'Component', minHeader: 'Minimum', recHeader: 'Recommended', linuxTab: 'Linux / Remote' },
+      { locale: 'ja-JP', title: 'システム要件', specHeader: '項目', minHeader: '最小（動作可能）', recHeader: '推奨（快適）', linuxTab: 'Linux / リモート' },
+      { locale: 'ko-KR', title: '시스템 요구 사항', specHeader: '항목', minHeader: '최소(실행 가능)', recHeader: '권장(원활)', linuxTab: 'Linux / 원격' },
+    ] as const;
+
+    for (const item of reqExpectations) {
+      const copy = getLocalH3SystemRequirementsCopy(item.locale);
+      assert.equal(copy.title, item.title);
+      assert.equal(copy.columns.item, item.specHeader);
+      assert.equal(copy.columns.minimum, item.minHeader);
+      assert.equal(copy.columns.recommended, item.recHeader);
+      assert.deepEqual(
+        copy.platforms.map((p) => p.platform),
+        ['darwin', 'win32', 'linux'],
+      );
+      assert.equal(copy.platforms[2]?.tabLabel, item.linuxTab);
+      for (const platform of copy.platforms) {
+        assert.equal(platform.rows.length, 5, `${item.locale}/${platform.platform} should expose 5 structured rows`);
+        assert.ok(platform.rows.every((r) => r.label.length > 0 && r.minimum.length > 0));
+      }
+      assert.ok(copy.cloudNote.includes('minimax/h3-developer'), `${item.locale} cloud fallback note`);
+    }
+
+    // Unknown locale falls back cleanly to en-US
+    assert.equal(getLocalH3SystemRequirementsCopy('fr-FR').title, 'System Requirements');
+    assert.equal(getLocalH3SystemRequirementsCopy(undefined).title, 'System Requirements');
+  });
+
+  it('keeps storage errors in the current Settings language after an update action fails', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires Chrome and web/dist');
+    const root = await makeTempDir('opentv-storage-i18n-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, tracking: { spmA: null },
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await launchBrowser(t, {
+      executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    });
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(() => {
+      Object.assign(window, { __OPENTV_DESKTOP__: {
+        platform: 'win32',
+        async storage(command: string) {
+          if (command !== 'scan') throw new Error('busy');
+          return [{ group: 'updates', bytes: 42, reclaimable: 42, available: true, partial: false }];
+        },
+      } });
+    });
+    await page.goto(url + '/settings/general');
+    const panel = '[data-testid="storage-panel"]';
+    const language = async (locale: 'zh-CN' | 'en-US') => {
+      await page.locator('[data-testid="settings-language-select"]').click();
+      await page.locator(`[data-testid="settings-language-select-option-${locale}"]`).click();
+      await page.waitForFunction((selector, title) => document.querySelector(selector)?.textContent?.includes(title),
+        {}, panel, storageText[locale].title);
+    };
+    const status = () => page.$eval(panel + ' [role="status"]', el => el.textContent);
+    await language('en-US');
+    for (const [selector, key] of [['button:last-child', 'updateFailure'], ['button:first-of-type', 'openUpdateFailure']] as const) {
+      await page.locator(panel + ' .otv-sc-row:last-child ' + selector).click();
+      await page.waitForFunction((selector, expected) => document.querySelector(selector)?.textContent === expected,
+        {}, panel + ' [role="status"]', storageText['en-US'][key]);
+      await language('zh-CN');
+      assert.equal(await status(), storageText['zh-CN'][key]);
+      await language('en-US');
+      assert.equal(await status(), storageText['en-US'][key]);
+    }
   });
 
   it('verifies Settings search empty state, clear controls, and Local H3 i18n in headless Chrome (light + dark, zh + en)', async (t) => {
@@ -344,6 +439,33 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
           );
           assert.ok(!/Unified RAM/i.test(gpuBadgeText), `Unexpected English badge in zh-CN: ${gpuBadgeText}`);
         }
+
+        // Verify system requirements table renders localized copy across all 4 locales
+        const reqCopy = getLocalH3SystemRequirementsCopy(locale);
+        await page.waitForSelector('[data-testid="local-h3-requirements"]', { timeout: 5_000 });
+        const reqText = await page.$eval('[data-testid="local-h3-requirements"]', (el) => el.textContent || '');
+        assert.ok(reqText.includes(reqCopy.title), `Expected requirements title "${reqCopy.title}" for ${locale}`);
+        assert.ok(reqText.includes(reqCopy.columns.item), `Expected spec header "${reqCopy.columns.item}" for ${locale}`);
+        assert.ok(reqText.includes(reqCopy.columns.minimum), `Expected min header "${reqCopy.columns.minimum}" for ${locale}`);
+        assert.ok(reqText.includes(reqCopy.columns.recommended), `Expected rec header "${reqCopy.columns.recommended}" for ${locale}`);
+        assert.ok(reqText.includes(reqCopy.cloudNote), `Expected cloud note for ${locale}`);
+
+        // Switch OS tabs (Windows -> Linux -> macOS) and verify table updates without overflow
+        await page.click('[data-testid="local-h3-reqs-tab-win32"]');
+        const winText = await page.$eval('[data-testid="local-h3-requirements"]', (el) => el.textContent || '');
+        assert.ok(winText.includes('RTX 4090'), `Expected Windows GPU spec in ${locale}`);
+        await page.click('[data-testid="local-h3-reqs-tab-linux"]');
+        const linuxText = await page.$eval('[data-testid="local-h3-requirements"]', (el) => el.textContent || '');
+        assert.ok(linuxText.includes('SGLang'), `Expected Linux engine spec in ${locale}`);
+        await page.click('[data-testid="local-h3-reqs-tab-darwin"]');
+        const macText = await page.$eval('[data-testid="local-h3-requirements"]', (el) => el.textContent || '');
+        assert.ok(macText.includes('Apple Silicon'), `Expected macOS chip spec in ${locale}`);
+
+        // Verify collapse/expand toggle works
+        await page.click('[data-testid="local-h3-requirements-toggle"]');
+        assert.equal(await page.$('[data-testid="local-h3-requirements"] table'), null);
+        await page.click('[data-testid="local-h3-requirements-toggle"]');
+        assert.ok(await page.$('[data-testid="local-h3-requirements"] table'));
 
         // Verify OPEND-7329: search clear button + empty state + DOM bounds
         const inputSel = '[data-testid="settings-nav-search-input"]';

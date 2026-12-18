@@ -1,3 +1,4 @@
+import { BRAND } from './brand.ts';
 import {
   WORKFLOW_TEMPLATE_CATEGORIES,
   type AspectRatio,
@@ -11,8 +12,10 @@ import {
 } from './types.ts';
 
 export const DEFAULT_PRISM_OPENTV_RESOURCE_ID = '59e8f943-a7b5-4279-a93e-63230b575004';
+export const DEFAULT_PRISM_INTERACTIVE_RESOURCE_ID = '3a3b8c12-219a-47b7-a7e3-1f992e7beca8';
 export const OPENTV_PRISM_PUBLIC_ORIGIN = 'https://r.open-design.ai';
 export const OPENTV_PRISM_PAGE_ID = 'templates.opentv';
+export const OPENTV_PRISM_INTERACTIVE_PAGE_ID = 'templates.interactive';
 export const OPENTV_R2_PUBLIC_ORIGIN = 'https://releases.open-design.ai';
 export const OPENTV_R2_BUNDLE_PREFIX = 'open-tv/templates/objects/';
 export const OPENTV_R2_MEDIA_PREFIX = 'open-tv/templates/media/';
@@ -216,6 +219,7 @@ export function parsePrismTemplatePublication(
   raw: unknown,
   expectedEnvironment: PrismEnvironment,
   expectedResourceId: string,
+  allowedPageIds: readonly string[] = [OPENTV_PRISM_PAGE_ID],
 ): PrismTemplatePublicationDoc {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Prism template publication must be an object');
@@ -233,7 +237,7 @@ export function parsePrismTemplatePublication(
     throw new Error('Invalid Prism template publication metadata');
   }
   for (const [locale, page] of Object.entries(pub.content)) {
-    if (!page || page.pageId !== OPENTV_PRISM_PAGE_ID || !Array.isArray(page.templates)) {
+    if (!page || !allowedPageIds.includes(page.pageId) || !Array.isArray(page.templates)) {
       throw new Error(`Invalid Prism template page for locale ${locale}`);
     }
   }
@@ -358,7 +362,7 @@ export function mapPrismPublicationToTemplates(
         : [],
       builtin: true,
       source: 'prism',
-      author: primary.author || 'OpenDesign TV',
+      author: primary.author || BRAND.displayName,
       badge: primary.badge,
       estCost: primary.estCost,
       nodeCount: primary.nodeCount ?? nodes.length,

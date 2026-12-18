@@ -6,6 +6,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
   resolveUnsupportedMediaFallback,
+  templateReferenceCount,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -17,6 +18,7 @@ import {
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
+  resolveSpeechVoice,
   speechVoicePatch,
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
@@ -78,10 +80,10 @@ export async function loadGraphModels(
   const account = !atlasHasKey && hasOpenDesignProvider && signedIn;
   const loadAccountCatalog = account || (hasOpenDesignProvider && signedIn && wantsOpenDesignPin);
   if (!loadAccountCatalog && !inputs.length && !opts.allowFallbackOnly) return;
-  const { models, warnings } = loadAccountCatalog
-    ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
-    : opts.allowFallbackOnly
-      ? await service.listModelsWithWarnings()
+  const { models, warnings } = opts.allowFallbackOnly
+    ? await service.listModelsWithWarnings()
+    : loadAccountCatalog
+      ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
       : { models: [], warnings: [] };
   const hasCatalogFailureForModality = (modality: ModelModality) =>
     warnings.some(
@@ -166,6 +168,30 @@ export async function loadGraphModels(
     }
     if (type === 'audio' && target.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(target).length) return;
     Object.assign(data, reconcileNodeParamsForModel(type, data, target));
+  }
+
+  function bindTemplate(canvas: Pick<CanvasDocument, 'nodes' | 'edges'>) {
+    let changed = false;
+    for (const node of canvas.nodes) {
+      const { type, data } = node;
+      if (type !== 'image' && type !== 'video' && type !== 'audio') continue;
+      const referenceCount = templateReferenceCount(canvas, node);
+      if (type === 'audio' || referenceCount > 1) {
+        if (hasCatalogFailureForModality(type)) continue;
+        const patch = resolveUnsupportedMediaFallback(type, data, {
+          models, providers, signedIn, referenceCount, allowAtlasCloudProvider: true,
+        });
+        if (patch) {
+          Object.assign(data, patch);
+          changed = true;
+        }
+      } else {
+        const { model, providerId } = data;
+        bind(type, data, true, true);
+        if (data.model !== model || data.providerId !== providerId) changed = true;
+      }
+    }
+    return changed;
   }
 
   function report(nodes: CanvasNode[]) {
@@ -331,10 +357,64 @@ export async function loadGraphModels(
     }
     return blockedNodes.length ? { blockedNodes } : {};
   }
-  return { bind, report, select };
+  return { bind, bindTemplate, report, select };
 }
 
-export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
+export async function bindNewNodeModel(
+  service: ProviderService,
+  nodeType: NodeType,
+  dataPatch: Partial<CanvasNodeData>,
+  options: { autoSelectVoice?: boolean; signal?: AbortSignal },
+) {
+  const routing = await loadGraphModels(service, [{ ...dataPatch, type: nodeType }]);
+  const binding = await service.resolveNodeModelBinding({
+    graphMedia: routing?.select,
+    nodeType,
+    model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
+    providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
+    mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
+    audioTrackKind: audioTrackForBinding(dataPatch),
+    aspectRatio: dataPatch.aspectRatio,
+    resolution: dataPatch.resolution,
+    durationSec: dataPatch.durationSec,
+    generateAudio: dataPatch.generateAudio,
+    imageInputCount: dataPatch.inputAssets?.filter(asset => asset.kind === 'image').length,
+    hasFirstFrame: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role !== 'reference' && asset.role !== 'end_frame'),
+    hasLastFrame: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role === 'end_frame'),
+    hasReferenceImages: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role === 'reference'),
+  });
+  if (binding.clearModel) {
+    dataPatch.model = undefined;
+    dataPatch.providerId = undefined;
+  } else {
+    if (binding.model !== undefined) dataPatch.model = binding.model;
+    if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
+    if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
+  }
+  if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, dataPatch, false);
+  if (options.autoSelectVoice && nodeType === 'audio' &&
+      canonicalizeAudioRequest(dataPatch.mode, dataPatch.audioTrackKind) === 'text-to-speech') {
+    const { model } = await service.resolveModel(dataPatch.model, 'audio', dataPatch.providerId, options.signal, {
+      mode: dataPatch.mode, audioTrackKind: dataPatch.audioTrackKind,
+    });
+    const voice = selectQuickVoice(model, dataPatch);
+    if (voice && !dataPatch.voiceId && !dataPatch.speakerVoice) {
+      Object.assign(dataPatch, { voiceId: voice, speakerVoice: voice, voiceSource: 'default' });
+    }
+  }
+  return routing;
+}
+
+// Only a new, one-shot voiceover opts into using the first choice when the
+// catalog has no default. Never replace an explicit ID or reconfirm an old take.
+export function selectQuickVoice(model: ModelDescriptor, data: Partial<CanvasNodeData>): string | undefined {
+  const state = speechVoiceState(model, data);
+  if (state.needsConfirmation) return undefined;
+  if (state.requested && state.blocked && state.voices.length) {
+    throw new Error(`Unsupported voice "${state.requested}" for ${model.id}. Supported voices: ${state.voices.join(', ')}`);
+  }
+  return state.voice ?? (!state.requested ? resolveSpeechVoice(model, state.voices[0]) : undefined);
+}
 
 export function audioTrackForBinding(data: Record<string, unknown>): CanvasNodeData['audioTrackKind'] {
   const role = data.audioTrackKind;
@@ -352,6 +432,8 @@ export function modelUpdateModes(
   }
   return { mode: mode ?? node.data.mode, audioTrackKind: audioTrackKind ?? node.data.audioTrackKind };
 }
+
+export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
 
 export async function prepareAudioModelUpdate(
   service: AudioModelSource,

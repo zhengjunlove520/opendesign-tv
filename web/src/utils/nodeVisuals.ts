@@ -15,6 +15,7 @@ export interface MediaPreviewPayload {
   url: string;
   title?: string;
   subtitle?: string;
+  reviewCaptions?: boolean;
 }
 
 export function openMediaLightbox(payload: MediaPreviewPayload): void {

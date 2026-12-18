@@ -71,11 +71,12 @@
 
 .otv-skills-pill-btn {
   height: var(--od-space-32);
-  padding: 0 var(--od-space-14);
+  padding: 0 var(--od-space-12);
   border-radius: var(--otv-radius-pill);
   font-size: var(--od-text-sm);
   font-weight: var(--od-weight-medium);
   color: var(--otv-text-2);
+  background: transparent;
   white-space: nowrap;
   transition: color 140ms ease, background-color 140ms ease;
 }
@@ -276,15 +277,15 @@
 
 /* Detail & Import Dialogs */
 .otv-skills-dialog {
-  width: min(1080px, 94vw);
+  width: min(1120px, 94vw);
   max-width: 94vw;
-  max-height: 88vh;
+  max-height: 90vh;
   padding: 0;
   margin: auto;
   overflow: hidden;
   background: var(--otv-surface-1);
   color: var(--otv-text-1);
-  border: 1px solid var(--otv-border);
+  border: 1px solid var(--od-border-subtle);
   border-radius: var(--otv-radius-lg);
   box-shadow: var(--otv-shadow-lg);
   position: relative;
@@ -303,28 +304,42 @@
   width: min(460px, 92vw);
 }
 
-.otv-skills-dialog-close {
-  position: absolute;
-  top: var(--od-space-16);
-  right: var(--od-space-16);
-  z-index: 4;
+.otv-skills-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-12);
+  padding: var(--od-space-12) var(--od-space-20);
+  background: var(--otv-surface-1);
+  flex-shrink: 0;
+}
+
+.otv-skills-dialog-header-title {
+  font-size: var(--od-text-sm);
+  font-weight: var(--od-weight-medium);
+  color: var(--otv-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .otv-skills-dialog-body {
-  padding: var(--od-space-28);
+  padding: var(--od-space-4) var(--od-space-20) var(--od-space-20);
   overflow-y: auto;
   scrollbar-gutter: stable;
   display: grid;
-  grid-template-columns: minmax(0, 1.48fr) minmax(280px, 340px);
-  gap: var(--od-space-32);
+  grid-template-columns: minmax(0, 1.52fr) minmax(300px, 368px);
+  gap: var(--od-space-20);
   align-items: start;
+  min-height: 0;
 }
 
 @media (max-width: 820px) {
   .otv-skills-dialog-body {
     grid-template-columns: minmax(0, 1fr);
-    padding: var(--od-space-20);
-    gap: var(--od-space-20);
+    padding: var(--od-space-4) var(--od-space-16) var(--od-space-16);
+    gap: var(--od-space-16);
   }
 }
 
@@ -358,10 +373,9 @@
 
 .otv-skills-guide-heading {
   margin: 0;
-  font-size: var(--od-text-xs);
-  font-weight: var(--od-weight-medium);
-  letter-spacing: 0.02em;
-  color: var(--otv-text-3);
+  font-size: var(--od-text-body);
+  font-weight: var(--od-weight-semibold);
+  color: var(--otv-text-1);
 }
 
 .otv-skills-guide-list {
@@ -500,11 +514,42 @@
 }
 
 .otv-skills-detail-side {
+  position: sticky;
+  top: 0;
   display: flex;
   flex-direction: column;
+  gap: var(--od-space-16);
   min-width: 0;
-  padding-top: var(--od-space-4);
-  padding-right: var(--od-space-24);
+  padding: var(--od-space-20);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-inset);
+  border: 1px solid var(--otv-border-subtle);
+  height: calc(90vh - 84px);
+  overflow: hidden;
+}
+
+.otv-skills-detail-side-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: var(--od-space-2);
+}
+
+@media (max-width: 820px) {
+  .otv-skills-detail-side {
+    position: static;
+    height: auto;
+    overflow: visible;
+  }
+
+  .otv-skills-detail-side-scroll {
+    flex: none;
+    overflow: visible;
+    padding-right: 0;
+  }
 }
 
 .otv-skills-eyebrow {
@@ -542,8 +587,9 @@
 }
 
 .otv-skills-io-label {
-  font-size: var(--od-text-xs);
-  color: var(--otv-text-3);
+  font-size: var(--od-text-body);
+  font-weight: var(--od-weight-semibold);
+  color: var(--otv-text-1);
   margin-bottom: var(--od-space-4);
 }
 
@@ -554,21 +600,28 @@
 }
 
 .otv-skills-detail-actions {
-  margin-top: var(--od-space-24);
+  flex-shrink: 0;
+  padding-top: var(--od-space-4);
   display: flex;
   flex-direction: column;
   gap: var(--od-space-10);
 }
 
-.otv-skills-detail-actions > * {
-  width: 100%;
+.otv-skills-detail-actions-row {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-8);
+}
+
+.otv-skills-cta-primary {
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: center;
 }
 
-.otv-skills-dev-details {
-  margin-top: var(--od-space-20);
-  font-size: var(--od-text-xs);
-  color: var(--otv-text-3);
+.otv-skills-detail-actions > button {
+  width: 100%;
+  justify-content: center;
 }
 
 .otv-skills-dev-summary {
@@ -580,30 +633,6 @@
 
 .otv-skills-dev-summary:hover {
   color: var(--otv-text-2);
-}
-
-.otv-skills-dev-body {
-  margin-top: var(--od-space-12);
-  display: flex;
-  flex-direction: column;
-  gap: var(--od-space-10);
-}
-
-.otv-skills-dev-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--od-space-8);
-  min-width: 0;
-}
-
-.otv-skills-dev-code {
-  font-family: var(--otv-font-mono);
-  font-size: var(--od-text-xs);
-  color: var(--otv-text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .otv-skills-import-body {

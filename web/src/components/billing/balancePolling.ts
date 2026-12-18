@@ -80,7 +80,7 @@ export function createBalancePolling({ refresh: readBalance, window, document }:
         timer = window.setTimeout(refresh, POLL_INTERVAL);
       }
     },
-    refresh,
+    refresh: poll,
     dispose() {
       disposed = true;
       window.removeEventListener('focus', onReturn);

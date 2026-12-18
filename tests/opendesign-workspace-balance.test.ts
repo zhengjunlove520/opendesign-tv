@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -7,7 +8,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { discoverLocalAgents } from '../server/agents/discovery.ts';
+import { discoverLocalAgents, inspectLocalAgent } from '../server/agents/discovery.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { fetchAtlasCloudModels } from '../server/providers/atlascloud.ts';
@@ -28,8 +29,7 @@ import {
 } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 import {
-  computeEstimatedCostUsd,
-  findCuratedModel,
+  computeEstimatedCostUsd, findCuratedModel,
   estimateModelGenerationCostUsd,
   quoteModelGenerationCostUsd,
   resolveModelAlias,
@@ -1623,6 +1623,8 @@ if (process.argv[2] === '--help') {
 `, { mode: 0o700 });
     process.env.AGY_BIN = bin;
     await discoverLocalAgents();
+    assert.equal(existsSync(marker), false, 'passive discovery must not spawn agy');
+    void inspectLocalAgent('agy');
   });
   assert.equal(process.env.HOME, originalHome);
   assert.equal(await readFile(marker, 'utf8'), fixtureHome);
@@ -1814,15 +1816,15 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   const accountUsage = '[data-testid="account-usage"]';
   await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('$42.575'), {}, accountUsage);
-  assert.equal(await page.$eval(accountUsage, el => el.textContent?.trim()), '余额 $42.575');
+  assert.equal(await page.$eval(accountUsage, el => el.textContent?.trim()), '云端余额 $42.575');
   assert.equal(await page.$eval(accountUsage, el => el.tagName), 'SPAN');
   await page.click(accountUsage);
   await page.waitForSelector('.otv-user-popover', { visible: true });
   await page.keyboard.press('Escape');
   await page.waitForSelector('.otv-user-popover', { hidden: true });
-  await page.click('[data-testid="nav-usage"]');
+  assert.equal(await page.$('[data-testid="nav-usage"]'), null);
+  await page.goto(`${url}/usage`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="usage-view"]');
-
   // 3. Canvas Header: Row 1 account pill shows `$42.58` (NOT unlabeled `$0.0000`) and Popover shows workspace `nexu`, cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',
@@ -2001,6 +2003,7 @@ fi
 [ "$1" = login ] || exit 1
 echo 'Open this URL to continue: https://open-design.ai/mock'
 while [ ! -f "$AMR_HOME/success" ]; do
+  [ -f "$AMR_HOME/expired" ] && echo "device authorization expired" >&2 && exit 1
   [ -f "$AMR_HOME/cancel" ] && exit 1
   sleep 0.1
 done
@@ -2015,9 +2018,99 @@ done
   const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
+  // Never navigate to an actual approval page from a test, including on retry.
+  await page.evaluateOnNewDocument(() => {
+    window.open = (url) => {
+      document.documentElement?.setAttribute('data-login-open', String(url));
+      return null;
+    };
+  });
   const finish = (code: 0 | 1) => writeFile(path.join(fixture.amr, code ? 'cancel' : 'success'), '');
-  return { ...fixture, browser, page, url, finish };
+  return { ...fixture, browser, page, url, finish, studio };
 }
+
+test('invalid cancellation requests return 400 and sign-out clears the pending login reason', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { url } = fixture;
+  const post = (action: string, body: string) => fetch(`${url}/api/account/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+  });
+  assert.equal((await (await post('login', '{}')).json()).account.loginPending, true);
+  for (const body of ['', '{', 'null', '{}', '{"loginId":1}', '{"loginId":" "}']) {
+    assert.equal((await post('login/cancel', body)).status, 400);
+  }
+  const account = (await (await post('logout', '{}')).json()).account;
+  assert.equal(account.loginPending, undefined);
+  assert.equal(account.loginError, undefined);
+  assert.equal((await (await fetch(`${url}/api/account/status?refresh=true`)).json()).account.loginError, undefined);
+});
+
+test('all standalone sign-in entry points share manual authorization, restart, cancellation and timeout recovery', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { page, url, amr, studio } = fixture;
+  await page.setViewport({ width: 1440, height: 900 });
+  const selector = (id: string) => `[data-testid="${id}"]`;
+  const click = async (id: string) => {
+    await page.waitForSelector(selector(id), { visible: true });
+    await page.click(selector(id));
+  };
+  const pending = async () => {
+    const link = await page.waitForSelector('a[data-testid="login-manual"]', { visible: true });
+    assert.equal(await link!.evaluate(el => (el as HTMLAnchorElement).href), 'https://open-design.ai/mock');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.loginOpen), 'https://open-design.ai/mock');
+    assert.ok(await page.$('[data-state="pending"]'));
+    assert.ok(await page.$('[data-testid="login-cancel"]:enabled'));
+    assert.ok(await page.$('[data-testid="login-retry"]:enabled'));
+  };
+  const start = async (id: string) => {
+    const response = page.waitForResponse(r => r.url().endsWith('/api/account/login'));
+    await click(id);
+    const { account } = await (await response).json();
+    await pending();
+    return account.loginId;
+  };
+  const cancel = async () => {
+    await click('login-cancel');
+    await page.waitForSelector('[data-state="cancelled"]');
+    assert.equal(await page.$(selector('login-manual')), null);
+  };
+  await page.goto(url);
+  const first = await start('sidebar-quick-signin-btn');
+  assert.ok(first);
+  assert.equal(await start('sidebar-quick-signin-btn'), first);
+  assert.notEqual(await start('login-retry'), first);
+  await cancel();
+  await click('sidebar-user-btn');
+  await start('sidebar-menu-signin-btn');
+  await cancel();
+  await page.goto(`${url}/settings/account`);
+  await start('opendesign-login');
+  await writeFile(path.join(amr, 'expired'), '');
+  await page.waitForSelector('[data-state="timeout"]');
+  assert.equal(await page.$(selector('login-manual')), null);
+  await rm(path.join(amr, 'expired'));
+  await start('login-retry');
+  await cancel();
+  await click('settings-nav-usage');
+  await page.locator('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button').click();
+  await start('pricing-modal-signin-btn');
+  await cancel();
+  await page.goto(url);
+  await page.waitForSelector(selector('home-composer-input'));
+  await page.type(selector('home-composer-input'), 'Test project');
+  await page.keyboard.press('Enter');
+  await start('provider-setup-signin-btn');
+  await cancel();
+  const { project, canvas } = await studio.store.createProject({ name: 'Sign-in test', aspectRatio: '9:16' });
+  await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  await start('canvas-header-signin-btn');
+  await cancel();
+  await click('canvas-cost-pill');
+  await start('canvas-menu-signin-btn');
+  await cancel();
+});
 
 test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', async t => {
   const fixture = await loginBrowser(t);
@@ -2044,8 +2137,8 @@ test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', 
 
   unavailable = false;
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(sel => /OpenDesign TV 开源社区版|OpenDesign TV Open Source/.test(
-    document.querySelector(sel)?.textContent ?? ''), {}, headline);
+  await page.waitForFunction((sel, name) => ['开源社区版', 'Open Source'].some(label =>
+    document.querySelector(sel)?.textContent?.includes(`${name} ${label}`)), {}, headline, BRAND.displayName);
   assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
 });
 

@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -107,6 +108,25 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
       assert.equal((await response.json()).version, version);
     } finally {
       await handle.close();
+    }
+  });
+
+  it('keeps numbered test releases in diagnostics but excludes free-form build labels', async (t) => {
+    const root = await makeTempDir('opentv-diagnostics-version-');
+    const service = new ProviderService(path.join(root, 'config.json'));
+    t.mock.method(service, 'getAccountStatus', async () => ({ signedIn: false }));
+    const media = { ffmpegAvailable: false, ffprobeAvailable: false };
+    for (const [version, expected] of [
+      ['0.1.3-test.1', '0.1.3-test.1'],
+      ['0.1.3-test.private', 'unknown'],
+      ['0.1.3-test.1+private', 'unknown'],
+      ['0.1.3-test.1234567890', 'unknown'],
+    ]) {
+      const zip = await JSZip.loadAsync(await createDiagnosticsZip(service, media, [], [], {
+        env: { OPENTV_DESKTOP_APP: '1', OPENTV_APP_VERSION: version },
+      }));
+      const health = JSON.parse(await zip.file('health.json')!.async('string'));
+      assert.equal(health.version, expected, version);
     }
   });
 
@@ -394,7 +414,7 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
       });
       assert.equal(postRes.status, 200);
       const disp = postRes.headers.get('content-disposition') ?? '';
-      assert.match(disp, /^attachment; filename="opendesign-tv-diagnostics-\d{8}-\d{6}\.zip"$/);
+      assert.match(disp, new RegExp(`^attachment; filename="${BRAND.slug}-diagnostics-\\d{8}-\\d{6}\\.zip"$`));
       const zip = await JSZip.loadAsync(Buffer.from(await postRes.arrayBuffer()));
       const events = JSON.parse(await zip.file('recent-events.json')!.async('string')) as Array<Record<string, unknown>>;
       assert.ok(events.some(e => e.scope === 'http' && e.status === 404 && e.route === '/api/projects/:id/canvases'));
@@ -408,7 +428,7 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
       assert.equal(getRes.status, 200);
       assert.match(
         getRes.headers.get('content-disposition') ?? '',
-        /^attachment; filename="opendesign-tv-diagnostics-\d{8}-\d{6}\.zip"$/,
+        new RegExp(`^attachment; filename="${BRAND.slug}-diagnostics-\\d{8}-\\d{6}\\.zip"$`),
       );
     } finally {
       await handle.close();

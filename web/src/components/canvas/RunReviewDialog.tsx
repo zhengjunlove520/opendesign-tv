@@ -1,10 +1,12 @@
+import { ConfirmDialogStyles } from '../common/ConfirmDialogStyles';
 import { use, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore, type AppState } from '../../store/useAppStore';
+import { LazyStyle } from '../common/LazyStyle';
 import { SelectDropdown } from '../common/SelectDropdown';
-import './run-review.css';
+import runReviewCss from './run-review.css?inline';
 
 export function RunReviewDialog() {
   const pending = useAppStore(s => s.runReview);
@@ -19,8 +21,10 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) finish(); }}>
       <Dialog.Portal container={use(PortalContainer)}>
+        <ConfirmDialogStyles />
         <Dialog.Backdrop className="otv-modal-backdrop otv-confirm-backdrop" />
         <Dialog.Viewport className="otv-confirm-viewport">
+          <LazyStyle id="run-review" css={runReviewCss} />
           <Dialog.Popup className="otv-modal otv-confirm-dialog otv-run-review" data-testid="run-review">
             <div className="otv-modal-header">
               <Dialog.Title className="otv-modal-title">{zh ? '运行前检查' : 'Review before running'}</Dialog.Title>

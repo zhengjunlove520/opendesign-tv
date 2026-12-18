@@ -1,3 +1,4 @@
+import { visibleInterval } from '@/utils/visibleInterval';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
@@ -190,11 +191,9 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
       setElapsedSec(0);
       return;
     }
-    setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
-    const timer = window.setInterval(() => {
+    return visibleInterval(() => {
       setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
     }, 1000);
-    return () => window.clearInterval(timer);
   }, [startMs, isQueued]);
 
   const qCopy = getQueueCopy(isZh);

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { disposeObject3D, viewportFrames } from '@/utils/viewport3d';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -132,28 +133,6 @@ const LIGHTING_PRESETS: Record<GlbLightingPreset, LightingConfig> = {
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
-}
-
-function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
-      mesh.geometry.dispose();
-    }
-    const materials = Array.isArray(mesh.material)
-      ? mesh.material
-      : mesh.material
-        ? [mesh.material]
-        : [];
-    for (const mat of materials) {
-      for (const value of Object.values(mat)) {
-        if (value && typeof value === 'object' && 'isTexture' in value) {
-          (value as THREE.Texture).dispose();
-        }
-      }
-      mat.dispose();
-    }
-  });
 }
 
 function computeCameraOffset(
@@ -314,6 +293,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     renderer: THREE.WebGLRenderer;
+    invalidate: () => void;
     controls: OrbitControls;
     hemi: THREE.HemisphereLight;
     keyLight: THREE.DirectionalLight;
@@ -419,7 +399,10 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
     const actorsGroup = new THREE.Group();
     scene.add(actorsGroup);
 
+    let recording = false;
+    const frames = viewportFrames(renderer.domElement, animate);
     const engine = {
+      invalidate: frames.invalidate,
       scene,
       camera,
       renderer,
@@ -507,6 +490,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       },
       setPose(pose: Stage3DCameraPose, animate = true) {
         engine.cancelAnimation();
+        engine.invalidate();
         const destPos = new THREE.Vector3(...pose.position);
         const destLook = new THREE.Vector3(...pose.target);
         const nextFov =
@@ -522,7 +506,6 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
             camera.updateProjectionMatrix();
           }
           controls.update();
-          renderer.render(scene, camera);
           return;
         }
 
@@ -563,7 +546,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
           camera.updateProjectionMatrix();
         }
         controls.update();
-        renderer.render(scene, camera);
+        engine.invalidate();
 
         const safeDuration = Math.max(200, durationMs);
 
@@ -649,9 +632,14 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
           engine.controls.update();
           engine.renderer.render(engine.scene, engine.camera);
           recorder.start(100);
-          await new Promise<void>((r) => window.setTimeout(r, 120));
-          await engine.playTransition(from, to, durationMs);
-          await new Promise<void>((r) => window.setTimeout(r, 180));
+          recording = true;
+          try {
+            await new Promise<void>((r) => window.setTimeout(r, 120));
+            if (engineRef.current === engine) await engine.playTransition(from, to, durationMs);
+            await new Promise<void>((r) => window.setTimeout(r, 180));
+          } finally {
+            recording = false;
+          }
           if (recorder.state !== 'inactive') {
             recorder.stop();
           }
@@ -684,15 +672,13 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       const h = Math.max(Math.floor(entry.contentRect.height), 100);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      // setSize clears the buffer after rAF. Repaint before this frame is presented.
       renderer.setSize(w, h, false);
-      renderer.render(scene, camera);
+      if (!document.hidden) renderer.render(scene, camera);
     });
     resizeObserver.observe(container);
 
-    let rafId = 0;
-
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
+    function animate() {
       if (
         engine.animTargetPos &&
         engine.animTargetLook &&
@@ -737,11 +723,13 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       }
       controls.update();
       renderer.render(scene, camera);
-    };
-    rafId = requestAnimationFrame(animate);
+      if (engine.animTargetPos || recording) frames.invalidate();
+    }
+    controls.addEventListener('change', frames.invalidate);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      frames.dispose();
+      controls.removeEventListener('change', frames.invalidate);
       engine.cancelAnimation();
       resizeObserver.disconnect();
       controls.removeEventListener('start', handleControlStart);
@@ -756,6 +744,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       disposeObject3D(modelGroup);
       disposeObject3D(actorsGroup);
       renderer.dispose();
+      renderer.forceContextLoss();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
@@ -787,7 +776,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
 
     engine.renderer.toneMappingExposure = cfg.exposure;
     engine.rebuildGrid(lightingPreset, showGrid);
-    engine.renderer.render(engine.scene, engine.camera);
+    engine.invalidate();
   }, [lightingPreset, showGrid]);
 
   // Sync stylized grounded mannequin blocking pawns whenever actors change
@@ -807,7 +796,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       }
     }
 
-    engine.renderer.render(engine.scene, engine.camera);
+    engine.invalidate();
   }, [actors]);
 
   // Load GLB when URL changes
@@ -821,11 +810,11 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       disposeObject3D(child);
     }
 
+    engine.invalidate();
     if (!url) {
       setLoading(false);
       setError(null);
       onLoadStatsRef.current?.({ meshes: 0, triangles: 0 });
-      engine.renderer.render(engine.scene, engine.camera);
       return;
     }
 
@@ -888,7 +877,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
         if (autoFrameOnLoadRef.current) {
           engine.applyPresetCamera('iso', true);
         } else {
-          engine.renderer.render(engine.scene, engine.camera);
+          engine.invalidate();
         }
         onLoadStatsRef.current?.({ meshes, triangles });
         setLoading(false);

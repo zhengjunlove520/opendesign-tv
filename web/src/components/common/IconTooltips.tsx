@@ -1,9 +1,14 @@
 import { useEffect, useRef } from 'react';
 
-function iconControl(target: EventTarget | null) {
+function iconControl(target: EventTarget | null, keyboard = false) {
   if (!(target instanceof Element)) return null;
   const control = target.closest<HTMLElement>('button, a[href], [role="button"], [data-icon-tooltip]');
   if (!control || control.matches('[aria-expanded="true"], [role="switch"]')) return null;
+  // A clipped label can share its parent button's keyboard focus without another tab stop.
+  const clipped = keyboard
+    ? control.querySelector<HTMLElement>('[data-overflow-tooltip]')
+    : target.closest<HTMLElement>('[data-overflow-tooltip]');
+  if (clipped && clipped.scrollWidth > clipped.clientWidth) return clipped;
   // A labeled button can provide supplementary help for both keyboard and pointer users.
   if (control.matches('button[aria-description]')) return control;
   if (control.matches('[data-odui-component="icon-button"], [data-odui-component="avatar"], .otv-github-stars')) return control;
@@ -40,7 +45,7 @@ export function IconTooltips() {
     function show(control: HTMLElement, delay: number) {
       if (control === active) return;
       hide();
-      const label = control.dataset.iconTooltip || control.getAttribute('aria-description') || control.title || control.getAttribute('aria-label');
+      const label = control.dataset.overflowTooltip || control.dataset.iconTooltip || control.getAttribute('aria-description') || control.title || control.getAttribute('aria-label');
       if (!label) return;
       active = control;
       nativeTitle = control.getAttribute('title');
@@ -71,14 +76,15 @@ export function IconTooltips() {
       if (control) show(control, 350);
     }, options);
     document.addEventListener('focusin', (event) => {
-      const control = iconControl(event.target);
-      if (control?.matches(':focus-visible')) show(control, 0);
+      if (!(event.target instanceof Element) || !event.target.matches(':focus-visible')) return;
+      const control = iconControl(event.target, true);
+      if (control) show(control, 0);
     }, options);
     document.addEventListener('pointerout', (event) => {
       if (active && !(event.relatedTarget instanceof Node && active.contains(event.relatedTarget))) hide();
     }, options);
     document.addEventListener('focusout', (event) => {
-      if (event.target === active) hide();
+      if (active && event.target instanceof Element && event.target.contains(active)) hide();
     }, options);
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') hide();

@@ -10,7 +10,22 @@ export function localPath(value: string, platform = process.platform): string | 
   return /^[a-z]:[\\/]/i.test(candidate) ? candidate : undefined;
 }
 
-export function pathCandidates(names: string[], envPath = process.env.PATH ?? '', platform = process.platform): string[] {
+const lookupHooks = new WeakMap<NodeJS.ProcessEnv, () => void>();
+
+export function onToolLookup(env: NodeJS.ProcessEnv, refresh: () => void) {
+  lookupHooks.set(env, refresh);
+}
+
+export function refreshToolPath(env: NodeJS.ProcessEnv) {
+  lookupHooks.get(env)?.();
+}
+
+export function toolPath(env: NodeJS.ProcessEnv) {
+  refreshToolPath(env);
+  return env.PATH ?? env.Path ?? '';
+}
+
+export function pathCandidates(names: string[], envPath = toolPath(process.env), platform = process.platform): string[] {
   const paths = platform === 'win32' ? path.win32 : path.posix;
   return envPath.split(paths.delimiter).flatMap(entry => {
     const dir = localPath(entry, platform);

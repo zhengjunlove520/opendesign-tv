@@ -6,6 +6,7 @@ import { SettingsSearch } from './SettingsSearch';
 import RiComputerLine from 'open-design-ui/icons/computer-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
 import RiPlugLine from 'open-design-ui/icons/plug-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
@@ -45,6 +46,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     items: [
       { id: 'providers', testId: 'settings-nav-models', icon: RiArchiveStackLine },
       { id: 'local-h3', testId: 'settings-nav-local-h3', icon: RiSlideshow3Line },
+      { id: 'openskydive', testId: 'settings-nav-openskydive', icon: RiMicLine },
       { id: 'defaults', testId: 'settings-nav-defaults', icon: RiStackLine },
       { id: 'local', testId: 'settings-nav-agents', icon: RiComputerLine },
       { id: 'mcp', testId: 'settings-nav-mcp', icon: RiPlugLine },
@@ -76,6 +78,7 @@ interface SettingsNavRailProps {
 
 export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onClose }: SettingsNavRailProps) {
   const locale = useAppStore((s) => s.locale);
+  const voiceEnabled = useAppStore(s => s.runtimeConfig.killSwitches?.openSkydive !== false);
   const t = useMemo(() => settingsNavFor(locale === 'zh-CN' ? 'zh-CN' : 'en-US', windowsUpdates),
     [locale, windowsUpdates]);
   const [navSearch, setNavSearch] = useState('');
@@ -83,8 +86,11 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
 
   const filteredGroups = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
-    if (!q) return NAV_GROUPS;
-    return NAV_GROUPS.map((g) => {
+    const groups = voiceEnabled ? NAV_GROUPS : NAV_GROUPS.map(group => ({
+      ...group, items: group.items.filter(item => item.id !== 'openskydive'),
+    }));
+    if (!q) return groups;
+    return groups.map((g) => {
       const groupTitle = t.nav.groups[g.id].toLowerCase();
       if (groupTitle.includes(q)) return g;
       return {
@@ -96,7 +102,7 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
         }),
       };
     }).filter((g) => g.items.length > 0);
-  }, [navSearch, t]);
+  }, [navSearch, t, voiceEnabled]);
 
   const clearNavSearch = () => {
     setNavSearch('');

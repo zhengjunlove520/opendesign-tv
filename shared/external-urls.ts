@@ -1,14 +1,13 @@
+import { BRAND, CURRENT_MAC_HELPER, DISPLAY_NAMES, LEGACY_MAC_HELPERS } from './brand.ts';
 import { API_ENV, isProductionHost } from './api-environment.ts';
 
 const ALLOWED_STDIO_COMMAND_BASENAMES = new Set([
   'node',
   'node.exe',
-  'opendesign tv helper',
-  'opendesign tv',
-  'opentv helper',
+  ...[...DISPLAY_NAMES, CURRENT_MAC_HELPER, ...LEGACY_MAC_HELPERS].map(name => name.toLowerCase()),
   'electron helper',
-  'opentv',
-  'opentv.exe',
+  BRAND.internal.linuxExecutableName,
+  BRAND.internal.winExecutableName.toLowerCase() + '.exe',
   'electron',
   'electron.exe',
 ]);

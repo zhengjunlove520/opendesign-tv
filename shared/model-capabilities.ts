@@ -514,7 +514,9 @@ function openDesignSupportedModes(model: ModelDescriptor, modality: ModelModalit
     if (model.supportsFirstLastFrame) supported.add('first-last-frame');
     if (model.supportsReferenceImages) {
       supported.add('image-to-video');
-      supported.add('reference-to-video');
+      if (!model.supportedModes?.length) {
+        supported.add('reference-to-video');
+      }
     }
     if ((model.capabilities?.maxInputImages ?? 0) > 0) supported.add('image-to-video');
     if ((model.capabilities?.maxInputImages ?? 0) >= 2) supported.add('first-last-frame');

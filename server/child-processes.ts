@@ -9,6 +9,10 @@ export function withJobSignal<T>(signal: AbortSignal, work: () => T) {
   return jobSignals.run(signal, work);
 }
 
+export function currentJobSignal() {
+  return jobSignals.getStore();
+}
+
 // The desktop can still reap independent POSIX groups if the sidecar hangs
 // or exits before its shutdown handler runs.
 function publishGroup(pid: number, active: boolean) {
@@ -57,7 +61,12 @@ export function stopChild(child: ChildProcess): Promise<void> {
   return stopped;
 }
 
+export function currentRegistrySignal() {
+  return owners.getStore()?.shutdown.signal;
+}
+
 export class ChildProcessRegistry {
+  readonly shutdown = new AbortController();
   private children = new Set<ChildProcess>();
   private closed = false;
 
@@ -73,15 +82,19 @@ export class ChildProcessRegistry {
 
   async close() {
     this.closed = true;
+    this.shutdown.abort();
     await Promise.all([...this.children].map(stopChild));
   }
 }
 
 // Keep the spawn overloads for callers with typed stdio tuples.
-export const spawnManaged = ((file: string, args: string[], options: SpawnOptions = {}) => {
+export const spawnManaged = ((file: string, args: string[] | SpawnOptions = [], options: SpawnOptions = {}) => {
   const signal = jobSignals.getStore();
   signal?.throwIfAborted();
-  const child = spawn(file, args, { ...options, detached: process.platform !== 'win32' });
+  const opts = Array.isArray(args) ? options : args;
+  const child = spawn(file, Array.isArray(args) ? args : [], {
+    ...opts, windowsHide: opts.windowsHide ?? true, detached: process.platform !== 'win32',
+  });
   const pid = child.pid;
   if (!pid) return child;
   owners.getStore()?.track(child);

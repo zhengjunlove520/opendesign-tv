@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { clearAgentDiscoveryCache, discoverLocalAgents, waitForAgentDiscoveryIdle } from '../server/agents/discovery.ts';
+import { clearAgentDiscoveryCache, discoverLocalAgents, inspectLocalAgent, waitForAgentDiscoveryIdle } from '../server/agents/discovery.ts';
 import { AgentRuntime } from '../server/agents/runtime.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { ProviderService } from '../server/providers/store.ts';
@@ -31,10 +31,15 @@ async function fixture(t: TestContext, agent: string, script: string, bin = proc
 
 test('Hermes discovery retains the major version before the release date', posix, async t => {
   await fixture(t, 'hermes', 'echo "$VERSION"', '/bin/sh');
+  const discovered = await discoverLocalAgents({ refresh: true });
+  const unchecked = discovered.find(a => a.id === 'hermes');
+  assert.equal(unchecked?.installed, true);
+  assert.equal(unchecked?.probeState, 'unchecked');
+  assert.equal(unchecked?.version, undefined);
   for (const version of ['v0.14.0', '1.2.3']) {
     process.env.VERSION = 'Hermes Agent ' + version + ' (2026.5.16)';
-    const agents = await discoverLocalAgents({ refresh: true });
-    assert.equal(agents.find(a => a.id === 'hermes')?.version, version.replace(/^v/, ''));
+    const inspected = await inspectLocalAgent('hermes');
+    assert.equal(inspected.version, version.replace(/^v/, ''));
   }
 });
 

@@ -126,7 +126,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     }
   });
 
-  async function editorFixture(t: TestContext) {
+  async function editorFixture(t: TestContext, beforeSave?: () => Promise<boolean>) {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       t.skip('Requires built web/dist and local Chrome binary');
@@ -159,6 +159,12 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     await page.setRequestInterception(true);
     page.on('request', async request => {
       if (request.url().includes('/media/probe?')) await probe.promise;
+      if (beforeSave && request.method() === 'PUT' && request.url().endsWith('/canvases/' + canvas.id)) {
+        if (!await beforeSave()) {
+          await request.respond({ status: 503, contentType: 'application/json', body: '{"error":"Test write failure"}' });
+          return;
+        }
+      }
       await request.continue();
     });
     await page.setViewport({ width: 1280, height: 800 });
@@ -166,6 +172,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       (window as unknown as Record<string, unknown>).__OPENTV_DESKTOP__ = {
         platform: 'darwin',
         insetLeft: 76,
+        pageZoom: () => 0.5,
       };
     });
 
@@ -185,11 +192,15 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       assert.equal(await fill(active), selected, group);
       return { hover, selected };
     };
+    const pageZoomAvailable = () => page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', {
+      key: '=', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+    })));
     const open = async ({ checkFills = false } = {}) => {
       await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, {
         waitUntil: 'domcontentloaded',
       });
       await page.waitForSelector('.otv-editor-card-actions button', { visible: true });
+      assert.ok(await pageZoomAvailable(), 'The canvas must leave the page zoom accelerator available');
       const canvasFills = checkFills ? await toggleFills('.otv-canvas-bottom-bar-track') : null;
       // Initial canvas layout can move the card after it becomes visible.
       // Let the locator wait for a stable bounding box before clicking.
@@ -199,10 +210,149 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
         const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
         return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
       });
+      assert.ok(await pageZoomAvailable(), 'The timeline must leave the page zoom accelerator available');
       if (canvasFills) assert.deepEqual(await toggleFills('.otv-ve-seg-group'), canvasFills);
     };
     return { tmp, handle, project, canvas, page, open, probe };
   }
+
+  async function seedCaptions({ handle, project, canvas }: NonNullable<Awaited<ReturnType<typeof editorFixture>>>) {
+    const assetPath = 'assets/background.mp4';
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=320x180:d=3',
+      '-c:v', 'libx264', path.join(project.rootDir, assetPath)]);
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: [{ id: 'edit', type: 'editor', position: { x: 100, y: 100 }, data: {
+        nodeType: 'editor', status: 'idle', label: 'Subtitles', editorTimeline: {
+          aspectRatio: '16:9', fps: 24, resolution: '720p', burnSubtitles: true,
+          clips: [{ id: 'clip', track: 'video', kind: 'video', assetPath, label: 'Background',
+            startSec: 0, durationSec: 3 }],
+          subtitles: ['First caption', 'Second caption'].map((text, i) => ({
+            id: 'cue-' + i, text, startSec: i, endSec: i + 1,
+          })),
+        },
+      } }], edges: [],
+    });
+  }
+
+  it('reports pending and failed writes and closes only after the last editor edit is acknowledged', async t => {
+    let gate = Promise.withResolvers<void>();
+    let started = Promise.withResolvers<void>();
+    let fail = false;
+    let failedWrites = 0;
+    const fixture = await editorFixture(t, async () => {
+      started.resolve();
+      await gate.promise;
+      if (fail) failedWrites++;
+      return !fail;
+    });
+    if (!fixture) return;
+    gate.resolve();
+    const { handle, project, canvas, page, open, probe } = fixture;
+    probe.resolve();
+    await seedCaptions(fixture);
+    const editor = '[data-testid="video-editor-workbench"]';
+    const saved = '.otv-ve-save-pill[data-saving="false"]';
+    const saving = '.otv-ve-save-pill[data-saving="true"]';
+    const retry = '[data-testid="editor-save-retry"]';
+    const dialog = '[data-testid="editor-save-recovery"]';
+    const close = '[data-testid="close-video-editor-btn"]';
+    const selectCaption = async () => {
+      await page.locator('::-p-aria(字幕[role="tab"]), ::-p-aria(Subtitles[role="tab"])').click();
+      await page.locator('.otv-ve-sub-cue-card').click();
+      await page.waitForSelector(saved);
+    };
+    await open();
+    await selectCaption();
+    const edit = (text: string) => page.locator('#ve-sub-text').fill(text);
+    started = Promise.withResolvers<void>();
+    gate = Promise.withResolvers<void>();
+    await edit('Pending revision');
+    await Promise.race([started.promise, delay(8000).then(() => { throw new Error('Editor PUT did not start'); })]);
+    await page.waitForSelector(saving);
+    await edit('Last revision before close');
+    await page.locator(close).click();
+    assert.ok(await page.$(editor));
+    const before = await handle.store.getCanvas(project.id, canvas.id);
+    assert.notEqual(before.nodes[0].data.editorTimeline!.subtitles[0].text, 'Last revision before close');
+    gate.resolve();
+    await page.waitForSelector(editor, { hidden: true });
+    const after = await handle.store.getCanvas(project.id, canvas.id);
+    assert.equal(after.nodes[0].data.editorTimeline!.subtitles[0].text, 'Last revision before close');
+
+    await open();
+    await selectCaption();
+    fail = true;
+    await edit('Recover this caption');
+    // Let the automatic backoff finish before exercising the manual retry.
+    const deadline = AbortSignal.timeout(16000);
+    while (failedWrites < 4) await delay(50, undefined, { signal: deadline });
+    await page.waitForSelector(retry);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(dialog);
+    await page.locator('[data-testid="editor-save-recovery-cancel"]').click();
+    await page.waitForSelector(dialog, { hidden: true });
+    assert.equal(await page.$eval('#ve-sub-text', el => (el as HTMLTextAreaElement).value), 'Recover this caption');
+    fail = false;
+    await page.locator(retry).click();
+    await page.waitForSelector(saved);
+    fail = true;
+    await edit('Final recovered caption');
+    await page.waitForSelector(retry);
+    await page.locator(close).click();
+    await page.waitForSelector(dialog);
+    fail = false;
+    await page.locator('[data-testid="editor-save-recovery-confirm"]').click();
+    await page.waitForSelector(editor, { hidden: true });
+    const recovered = await handle.store.getCanvas(project.id, canvas.id);
+    assert.equal(recovered.nodes[0].data.editorTimeline!.subtitles[0].text, 'Final recovered caption');
+  });
+
+  it('previews, saves and restores individual and batch subtitle styles', async t => {
+    const fixture = await editorFixture(t);
+    if (!fixture) return;
+    const { handle, project, canvas, page, open, probe } = fixture;
+    await seedCaptions(fixture);
+    const click = (selector: string) => page.locator(selector).click();
+    const tab = '::-p-aria(字幕[role="tab"]), ::-p-aria(Subtitles[role="tab"])';
+    const firstCue = '.otv-ve-sub-cue-card';
+    const cue = '.otv-ve-subtitle-cue';
+    const style = async (name: string) => {
+      await page.waitForSelector(cue + '.style-' + name);
+    };
+    const saved = async (expected: string[]) => {
+      const deadline = AbortSignal.timeout(8000);
+      for (;;) {
+        const document = await handle.store.getCanvas(project.id, canvas.id);
+        const timeline = document.nodes[0].data.editorTimeline!;
+        const styles = timeline.subtitles.map(sub => sub.style ?? timeline.defaultSubtitleStyle ?? 'classic');
+        if (JSON.stringify(styles) === JSON.stringify(expected)) return;
+        await delay(50, undefined, { signal: deadline });
+      }
+    };
+    probe.resolve();
+    await open();
+    await click(tab);
+    await click(firstCue);
+    await click('button::-p-text(醒目黄字), button::-p-text(Vivid Yellow)');
+    await style('vivid');
+    assert.equal(await page.$eval(cue, el => getComputedStyle(el).color), 'rgb(255, 220, 50)');
+    await saved(['vivid', 'classic']);
+    await click('button::-p-text(应用到全部字幕), button::-p-text(Apply to all subtitles)');
+    await saved(['vivid', 'vivid']);
+    await page.keyboard.down('Control');
+    await page.keyboard.press('z');
+    await page.keyboard.up('Control');
+    await saved(['vivid', 'classic']);
+    await page.keyboard.down('Control');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('z');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('Control');
+    await saved(['vivid', 'vivid']);
+    await click('[data-testid="close-video-editor-btn"]');
+    await open();
+    await style('vivid');
+  });
 
   for (const [duration, trim] of [[2, false], [8, false], [8, true]] as const) {
     it(`keeps an automatic ${duration}s + 5s sequence aligned${trim ? ' after a manual trim to 5s' : ''}`, async t => {

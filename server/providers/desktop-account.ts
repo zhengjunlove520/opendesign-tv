@@ -2,12 +2,16 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { KeychainUnavailableError, sealVerified, type SecretBox } from './desktop-secrets.ts';
+import { resolveIsolatedDesktopHome } from '../config-path.ts';
+import { KeychainUnavailableError, openCredential, sealVerified, type SecretBox } from './desktop-secrets.ts';
 import { preparePrivateDirectory, readConfigBytes, writePrivateConfig } from './private-config.ts';
 
 export function desktopAccountDir() {
+  if (desktopEnvironment?.candidate?.velaHome) return desktopEnvironment.candidate.velaHome;
+  const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
+  if (isolatedHome) return path.join(isolatedHome, 'desktop-account');
   const home = (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME)?.trim() || os.homedir();
-  return desktopEnvironment?.candidate?.velaHome ?? path.join(home, '.opentv', API_ENV, 'desktop-account');
+  return path.join(home, '.opentv', API_ENV, 'desktop-account');
 }
 
 // The pinned Vela CLI has a file-only login handoff. Keep its working directory
@@ -59,9 +63,9 @@ export class DesktopAccount<T> {
           const record = JSON.parse(bytes.toString('utf8'));
           if (record?.signedOut === true) return null;
           if (typeof record?.encryptedProfile === 'string') {
-            const decoded = JSON.parse(await this.box('open', record.encryptedProfile));
-            if (decoded?.scope !== this.scope || !decoded.profile) throw new KeychainUnavailableError();
-            return decoded.profile;
+            const decoded = await openCredential<{ profile: T }>(this.box, record.encryptedProfile, this.scope);
+            // Keep the original file until a successful login; never re-import a shared account.
+            return decoded?.profile ?? null;
           }
           if (!record?.profiles) throw new KeychainUnavailableError();
         } catch {

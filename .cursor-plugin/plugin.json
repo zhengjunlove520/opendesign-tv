@@ -1,13 +1,13 @@
 {
   "name": "opentv",
-  "displayName": "OpenDesign TV",
-  "version": "0.1.0",
+  "displayName": "OpenTV",
+  "version": "0.1.3",
   "description": "Local-first infinite-canvas AI video, 9:16 short drama, and motion comic studio with headless MCP tools and 4 production skills.",
   "skills": [
     "./skills/"
   ],
   "mcpServers": "./.claude-plugin/mcp.json",
   "homepage": "https://opendesign.tv",
-  "repository": "https://github.com/nexu-io/opendesign-tv",
+  "repository": "https://github.com/nexu-io/opentv",
   "license": "Apache-2.0"
 }

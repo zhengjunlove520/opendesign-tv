@@ -1,0 +1,10 @@
+{
+  "product": "opentv",
+  "channel": "test",
+  "featureFlags": {
+    "pricingPageEnabled": true,
+    "communityContentReady": false,
+    "hostedSkillsCatalogEnabled": true
+  },
+  "notices": []
+}

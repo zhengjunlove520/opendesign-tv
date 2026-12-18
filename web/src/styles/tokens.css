@@ -233,6 +233,49 @@
   --otv-preview-dark-surface: color-mix(in srgb, var(--od-neutral-n11) 88%, var(--od-neutral-n0));
   --otv-preview-dark-bar: color-mix(in srgb, var(--od-neutral-n11) 82%, var(--od-neutral-n0));
   --otv-preview-dark-ink: color-mix(in srgb, var(--od-neutral-n0) 95%, var(--od-neutral-n11));
+
+  /* OpenSkydive floating HUD, volumetric liquid-glass orb, and visual guide overlay tokens */
+  --otv-sk-hud-bg: color-mix(in srgb, var(--od-neutral-n11) 88%, transparent);
+  --otv-sk-hud-panel-bg: color-mix(in srgb, var(--od-neutral-n11) 95%, transparent);
+  --otv-sk-hud-surface: color-mix(in srgb, var(--od-neutral-n0) 6%, transparent);
+  --otv-sk-hud-surface-hover: color-mix(in srgb, var(--od-neutral-n0) 12%, transparent);
+  --otv-sk-hud-border: color-mix(in srgb, var(--od-neutral-n0) 13%, transparent);
+  --otv-sk-hud-border-strong: color-mix(in srgb, var(--od-neutral-n0) 22%, transparent);
+  --otv-sk-hud-text: var(--od-neutral-n0);
+  --otv-sk-hud-muted: color-mix(in srgb, var(--od-neutral-n0) 66%, transparent);
+  --otv-sk-hud-accent: var(--od-accent);
+  --otv-sk-hud-accent-soft: color-mix(in srgb, var(--od-accent) 16%, transparent);
+  --otv-sk-hud-accent-border: color-mix(in srgb, var(--od-accent) 45%, transparent);
+  --otv-sk-hud-warn-soft: color-mix(in srgb, var(--od-warning) 18%, var(--od-neutral-n11));
+  --otv-sk-hud-warn-border: color-mix(in srgb, var(--od-warning) 52%, transparent);
+  --otv-sk-hud-danger-soft: color-mix(in srgb, var(--od-danger) 20%, transparent);
+  --otv-sk-hud-danger-border: color-mix(in srgb, var(--od-danger) 55%, transparent);
+  --otv-sk-hud-shadow: 0 14px 36px color-mix(in srgb, var(--od-neutral-n11) 58%, transparent), inset 0 1px 0 color-mix(in srgb, var(--od-neutral-n0) 10%, transparent);
+  --otv-sk-hud-shadow-active: 0 16px 42px color-mix(in srgb, var(--od-neutral-n11) 66%, transparent), 0 0 22px color-mix(in srgb, var(--od-accent) 22%, transparent), inset 0 1px 0 color-mix(in srgb, var(--od-neutral-n0) 14%, transparent);
+  --otv-sk-orb-shell-bg: radial-gradient(circle at 32% 28%, color-mix(in srgb, var(--od-neutral-n0) 24%, var(--od-neutral-n10)) 0%, var(--od-neutral-n11) 74%);
+  --otv-sk-orb-blob-a: radial-gradient(circle, color-mix(in srgb, var(--od-accent) 85%, var(--od-neutral-n0)) 0%, transparent 70%);
+  --otv-sk-orb-blob-b: radial-gradient(circle, color-mix(in srgb, var(--od-info, var(--od-accent)) 75%, transparent) 0%, transparent 72%);
+  --otv-sk-orb-blob-c: radial-gradient(circle, color-mix(in srgb, var(--od-neutral-n0) 65%, transparent) 0%, transparent 68%);
+  --otv-sk-pill-h: 46px;
+  --otv-sk-pill-min-w: 248px;
+  --otv-sk-pill-max-w: 320px;
+  --otv-sk-drawer-w: 392px;
+  --otv-sk-orb-size: 28px;
+  --otv-sk-mini-orb-size: 38px;
+  --otv-sk-dock-bottom: 72px;
+  --otv-sk-circle-btn-size: 30px;
+  --otv-sk-badge-size: 20px;
+  --otv-sk-dot-size: 6px;
+  --otv-sk-corner-size: 9px;
+  --otv-sk-log-max-h: 196px;
+  --otv-sk-answer-w: 340px;
+  --otv-sk-select-min-w: 260px;
+  --otv-sk-select-max-w: 360px;
+  --otv-sk-progress-max-w: 420px;
+  --otv-sk-size-col-w: 64px;
+  --otv-sk-z-overlay: 9980;
+  --otv-sk-z-hud: 9990;
+  --otv-sk-z-cursor: 9995;
 }
 
 /* ==================== Responsive Breakpoint Ladder ==================== */

@@ -57,7 +57,7 @@ import type {
   Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { getHost, titleBar } from '@/host';
+import { useWindowInsets } from '@/components/chrome/useWindowInsets';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
@@ -69,9 +69,10 @@ import {
   type DirectorTransformMode,
   type DirectorViewMode,
 } from './Director3DViewport';
+import { useI18n } from '@/store/useI18n';
+import { ACTOR_SWATCH_COLORS, createStageActor, resolveStageActors, STAGE_ACTOR_LIMIT } from '@/utils/stage3dActors';
 import { POSE_ORDER, POSE_PRESETS } from './mannequin';
 import {
-  ACTOR_SWATCH_COLORS,
   ASPECT_RATIO_OPTIONS,
   PROP_CATALOG,
   PROP_SWATCH_COLORS,
@@ -199,36 +200,10 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
   ];
 }
 
-function makeDefaultActors(isZh: boolean): Stage3DActor[] {
-  return [
-    {
-      id: 'actor-a',
-      label: isZh ? '角色 A' : 'Actor A',
-      color: ACTOR_SWATCH_COLORS[0],
-      position: [-0.8, 0, 0.3],
-      rotationY: 0.4,
-      rotation: [0, 0.4, 0],
-      height: 1.72,
-      posePreset: 'dialogue',
-    },
-    {
-      id: 'actor-b',
-      label: isZh ? '角色 B' : 'Actor B',
-      color: ACTOR_SWATCH_COLORS[1],
-      position: [0.8, 0, -0.3],
-      rotationY: -2.6,
-      rotation: [0, -2.6, 0],
-      height: 1.7,
-      posePreset: 'dialogue',
-    },
-  ];
-}
-
-function resolveStageState(raw: Stage3DState | undefined, isZh: boolean): Stage3DState {
+function resolveStageState(raw: Stage3DState | undefined, isZh: boolean, actorLabel: string): Stage3DState {
   const cameras =
     raw?.cameras && raw.cameras.length > 0 ? raw.cameras : makeDefaultCameras(isZh);
-  const actors =
-    raw?.actors && raw.actors.length > 0 ? raw.actors : makeDefaultActors(isZh);
+  const actors = resolveStageActors(raw?.actors, actorLabel);
   const activeCameraId =
     raw?.activeCameraId && cameras.some((c) => c.id === raw.activeCameraId)
       ? raw.activeCameraId
@@ -280,11 +255,12 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
   const closeModal = useAppStore((s) => s.closeModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const copy = useI18n().stageActors;
   const isZh = locale === 'zh-CN';
-  const host = getHost();
-  const windowInsets = host.available(titleBar) ? host.insets : undefined;
+  const windowInsets = useWindowInsets();
   const headerInsetStyle: React.CSSProperties | undefined = windowInsets
     ? {
+        minHeight: windowInsets.minHeight,
         ...(windowInsets.paddingLeft ? { paddingLeft: windowInsets.paddingLeft + 8 } : {}),
         ...(windowInsets.paddingRight ? { paddingRight: windowInsets.paddingRight + 8 } : {}),
       }
@@ -301,8 +277,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
 
   const effectiveNodeId = stageNode?.id ?? nodeId;
   const stage = useMemo(
-    () => resolveStageState(stageNode?.data.stage3d, isZh),
-    [stageNode?.data.stage3d, isZh],
+    () => resolveStageState(stageNode?.data.stage3d, isZh, copy.actor),
+    [stageNode?.data.stage3d, isZh, copy.actor],
   );
 
   // Local UI state
@@ -568,22 +544,11 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
 
   // Actor CRUD & Formation
   const handleAddActor = () => {
-    if (stage.actors.length >= 8) {
-      pushToast(isZh ? '最多支持 8 名站位角色' : 'Maximum 8 blocking actors', 'info');
+    const newActor = createStageActor(stage.actors, copy.actor, -Math.PI / 2);
+    if (!newActor) {
+      pushToast(copy.limit(STAGE_ACTOR_LIMIT), 'info');
       return;
     }
-    const idx = stage.actors.length;
-    const letter = String.fromCharCode(65 + idx);
-    const newActor: Stage3DActor = {
-      id: `actor-${Date.now().toString(36)}`,
-      label: isZh ? `角色 ${letter}` : `Actor ${letter}`,
-      color: ACTOR_SWATCH_COLORS[idx % ACTOR_SWATCH_COLORS.length],
-      position: [((idx % 3) - 1) * 1.15, 0, -0.6 - Math.floor(idx / 3) * 0.9],
-      rotationY: -Math.PI / 2,
-      rotation: [0, -Math.PI / 2, 0],
-      height: 1.72,
-      posePreset: 'idle',
-    };
     patchStage({ actors: [...stage.actors, newActor] });
     setSelectedEntity({ kind: 'actor', id: newActor.id });
   };

@@ -1,13 +1,13 @@
 ---
 name: opentv-drama-adaptation
-description: Use when a user provides a reference short-drama video, URL (Douyin/Bilibili/YouTube/Xiaohongshu/MP4), or story outline and wants OpenDesign TV to break down its dramatic causality chain, characters, conflict relationships, and pacing hooks, propose concrete adaptation directions, and build an editable OpenDesign TV short-drama production workflow (shared SOP for both Agents and one-click adaptation).
+description: Use when a user provides a reference short-drama video, URL (Douyin/Bilibili/YouTube/Xiaohongshu/MP4), or story outline and wants OpenTV to break down its dramatic causality chain, characters, conflict relationships, and pacing hooks, propose concrete adaptation directions, and build an editable OpenTV short-drama production workflow (shared SOP for both Agents and one-click adaptation).
 ---
 
-# OpenDesign TV Short-Drama Adaptation & Production Director (短剧拉片改编与导演规范)
+# OpenTV Short-Drama Adaptation & Production Director (短剧拉片改编与导演规范)
 
 This skill is the **single source of truth** shared by:
 - **Canvas / MCP Agents** (via `opentv://skills/drama-adaptation`), and
-- **OpenDesign TV One-Click Adaptation Backend** (`server/remake/creative-sop.ts` -> `server/remake/adapt.ts`).
+- **OpenTV One-Click Adaptation Backend** (`server/remake/creative-sop.ts` -> `server/remake/adapt.ts`).
 
 **Core architecture**: Reference adaptation is **not** a separate silo from original short-drama production. It adds one **Breakdown (拉片)** entry step on top of a **shared 4-stage Production SOP (编剧 → 导演 → 制片 → 剪辑审片)**:
 
@@ -36,7 +36,7 @@ Detailed phase manuals (also loaded automatically by the backend prompt composer
    - **`opentv_adapt_analyze`** (`videoUrl`, `filePath`, `sampleId`, or `storyText`) — automatically runs same-source reuse, long-video episode selection, and breakdown SOP, returning `{ analysis, reused }`.
    - **`opentv_adapt_list_sources`** / **`opentv_adapt_get_source`** — inspect persisted read-only sources and existing 1-to-N adaptation runs.
    - **`opentv_adapt_draft_script`** — create a new adaptation version (`runId`) or fork an existing one (`duplicateFromRunId`) using the shared screenwriting & director SOP.
-   - **`opentv_adapt_build_workflow`** — compile a version into a full OpenDesign TV project/canvas with `adaptationMeta` and switch the active MCP project/canvas to it.
+   - **`opentv_adapt_build_workflow`** — compile a version into a full OpenTV project/canvas with `adaptationMeta` and switch the active MCP project/canvas to it.
    - *(Low-level fallback: `opentv_analyze_reference` remains available when extracting raw shots directly into an already-open canvas project.)*
 2. Always inspect actual extracted frames visually (`opendesign:deepseek-v4.1-flash-1214` or host multimodal vision). Never guess plot beats from durations alone.
 3. Identify the dramatic structure (see `references/breakdown-sop.md`):
@@ -68,6 +68,8 @@ Screenwriting decides *what happens*; directing decides *how actors perform and 
 5. **Previz before full spend**: Verify causality, pacing, and eyeline flow via storyboard preview / low-cost trial shots before committing full-episode video renders.
 
 ### Phase 4: 制片（Shared Asset & Model-Aware Workflow Construction）
+Before generating realistic portraits, check the intended video model's portrait restrictions and review the actual inputs on the canvas. A new shot composed from cast and scene images counts as an edit even when its source was an eligible original. Preserve the references and choose a compatible route in automatic mode. Ask before changing explicit choices. Verify one representative planned shot before batching. Stop and recover an unconfirmed order without resubmitting.
+
 1. **Assets first**: Lock character portraits (`role: 'character'`) and scene anchors (`role: 'scene'`) before shot generation; keep `consistencyLock` active so downstream keyframes and shots share identity and lighting.
 2. **Model-aware dynamic production**: Always inspect live model capabilities (`opentv_list_models`) for actual `durations`, `max_input_images`, `supportsAudioOutput`, and concurrency limits rather than hardcoding static durations or unsupported inputs.
    - Use only input combinations and native audio modes confirmed by the selected provider. Treat missing limits as unknown.

@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process');
-const { cpSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
+const { cpSync, existsSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -12,15 +12,24 @@ async function checkServer(check, limits) {
   const { execFileSync } = await import('node:child_process');
   const { writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
+  if (process.platform === 'win32') {
+    // Exercise the packaged OpenTV.exe Node-API host with no build tools on PATH.
+    const binding = { exports: {} };
+    process.dlopen(binding, join(process.cwd(), 'app-server', 'desktop-tools.dll'));
+    strictEqual(binding.exports.jobBound, true);
+    strictEqual(typeof binding.exports.restrictDirectory, 'function');
+    strictEqual(typeof binding.exports.registryPath(), 'string');
+  }
   const { startServer } = await import(process.argv[1]);
   const server = await startServer({
     host: '127.0.0.1', port: 0, writeRuntimeState: false, projectsDir: join(process.cwd(), 'projects'),
   });
+  const headers = { 'X-OpenTV-Token': server.apiToken };
   try {
     check(process.platform + '-packaged', {
       sidecarMs: Math.ceil(performance.now()), sidecarMiB: Math.ceil(process.memoryUsage.rss() / 2 ** 20),
     }, limits);
-    const response = await fetch(server.url + '/api/health', { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(server.url + '/api/health', { headers, signal: AbortSignal.timeout(5000) });
     const health = await response.json();
     if (!response.ok || health.ok !== true) throw new Error('Sidecar health check failed');
     const media = join(process.cwd(), 'app-server', 'media');
@@ -28,16 +37,16 @@ async function checkServer(check, limits) {
     strictEqual(health.ffmpegPath, join(media, 'ffmpeg' + ext));
     strictEqual(health.ffprobePath, join(media, 'ffprobe' + ext));
 
-    const { samples } = await (await fetch(server.url + '/api/remake/samples')).json();
+    const { samples } = await (await fetch(server.url + '/api/remake/samples', { headers })).json();
     if (!samples.length) throw new Error('No built-in remake samples');
     for (const sample of samples) {
-      const cover = await fetch(server.url + sample.coverUrl);
+      const cover = await fetch(server.url + sample.coverUrl, { headers });
       strictEqual(cover.status, 200, sample.coverUrl);
       strictEqual(cover.headers.get('content-type'), 'image/webp', sample.coverUrl);
       const bytes = Buffer.from(await cover.arrayBuffer());
       strictEqual(bytes.toString('ascii', 0, 4), 'RIFF', sample.coverUrl);
       strictEqual(bytes.toString('ascii', 8, 12), 'WEBP', sample.coverUrl);
-      const video = await fetch(server.url + sample.videoUrl);
+      const video = await fetch(server.url + sample.videoUrl, { headers });
       strictEqual(video.status, 200, sample.videoUrl);
       const file = join(process.cwd(), 'remake-sample.mp4');
       await writeFile(file, new Uint8Array(await video.arrayBuffer()));
@@ -52,7 +61,7 @@ async function checkServer(check, limits) {
     // Exercise stitchClips through the real API, then inspect all three planes.
     const post = async (route, body) => {
       const res = await fetch(server.url + route, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`Smoke POST ${route} failed (${res.status}): ${await res.text()}`);
       return res.json();
@@ -96,7 +105,7 @@ async function checkServer(check, limits) {
     form.append('file', new Blob([webm], { type: 'video/webm' }), 'move.webm');
     form.append('transcodeToMp4', '1');
     const upload = await fetch(server.url + `/api/projects/${project.id}/assets?wait=1`, {
-      method: 'POST', body: form,
+      method: 'POST', headers, body: form,
     });
     strictEqual(upload.status, 201);
     const { asset: recording } = await upload.json();
@@ -159,9 +168,11 @@ function smoke(executable, resources) {
 function smokeMac(app) {
   const root = join(app, 'Contents');
   // Also run the full sidecar and MCP smoke through the pre-upgrade command.
-  const helper = 'OpenTV Helper';
-  const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
-  smoke(binary, join(root, 'Resources'));
+  const { LEGACY_MAC_HELPERS } = require('../../shared/brand.ts');
+  for (const helper of LEGACY_MAC_HELPERS) {
+    const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
+    smoke(binary, join(root, 'Resources'));
+  }
 }
 
 // electron-builder afterPack, before signing.
@@ -173,16 +184,18 @@ module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
   require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   if (electronPlatformName === 'darwin') {
     const app = join(appOutDir, product + '.app');
-    await require('./mac-helpers.cjs')(app);
+    await require('./mac-helpers.cjs')(app, packager.appInfo.productName);
     // Apple scans nested archives. Drop only the two prebuilt iOS test tools,
     // keeping all OpenH264 build sources and notices for offline rebuilds.
     const archive = join(app, 'Contents/Resources/app-server/media/sources/openh264-source.tar.gz');
-    const filtered = archive + '.filtered';
-    const ios = 'openh264-*/autotest/performanceTest/ios';
-    // macOS bsdtar reads @archive directly without extracting to disk.
-    execFileSync('tar', ['-czf', filtered, '--exclude', ios + '/fruitstrap',
-      '--exclude', ios + '/iFileTransfer', '@' + archive]);
-    renameSync(filtered, archive);
+    if (existsSync(archive)) {
+      const filtered = archive + '.filtered';
+      const ios = 'openh264-*/autotest/performanceTest/ios';
+      // macOS bsdtar reads @archive directly without extracting to disk.
+      execFileSync('tar', ['-czf', filtered, '--exclude', ios + '/fruitstrap',
+        '--exclude', ios + '/iFileTransfer', '@' + archive]);
+      renameSync(filtered, archive);
+    }
     return smokeMac(app);
   }
   smoke(join(appOutDir, executable), join(appOutDir, 'resources'));

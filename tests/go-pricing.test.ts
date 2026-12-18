@@ -105,6 +105,6 @@ test('Prism corouterModels catalog backs off with empty or stale rows and recove
   assert.notEqual(refreshed, rows);
   assert.equal(refreshed.length, 5);
 
-  // Production reads must strictly target r.open-design.ai and never fall back to dev (r.powerformer.net).
+  // Production reads must strictly target r.open-design.ai and never fall back to dev.
   assert.ok(requestedUrls.every((u) => new URL(u).origin === 'https://r.open-design.ai'));
 });

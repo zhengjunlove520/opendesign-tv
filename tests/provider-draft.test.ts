@@ -1,3 +1,4 @@
+import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -40,6 +41,7 @@ async function fixture(context: TestContext) {
     read: () => readFile(configPath, 'utf8'),
     models: (id: string) => server.app.request(`/api/models?providerId=${id}&refresh=true`),
     providers: server.providers,
+    projectStore: server.store, executor: server.executor,
   };
 }
 
@@ -176,4 +178,241 @@ test('OPEND-7289 a rejected compatible sync reports failure even with saved cust
   const result = await (await api.models('relay')).json();
   assert.equal(result.models[0].id, 'stored-model');
   assert.equal(result.warnings?.[0].providerId, 'relay');
+});
+
+for (const overlap of [false, true]) {
+  test(`a hidden catalog lookup cannot block foreground recovery (overlap=${overlap})`, async t => {
+    const api = await fixture(t);
+    await api.save({ id: 'relay', enabled: true });
+    t.mock.timers.enable({ apis: ['Date'], now: 1 });
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      if (++calls === 1) throw Error('offline');
+      return Response.json({ data: [{ id: 'available' }] });
+    });
+    const opts = { providerId: 'relay' };
+    await api.providers.listModels(opts);
+    t.mock.timers.tick(31_000);
+    const background = api.providers.listModels({ ...opts, retry: 'background' });
+    if (!overlap) {
+      await background;
+      assert.equal(calls, 1);
+    }
+    const models = await api.providers.listModels(opts);
+    await background;
+    assert.equal(models[0]?.id, 'available');
+    assert.equal(calls, 2);
+  });
+}
+
+test('an explicit MCP catalog refresh can recover a failed provider immediately', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    return Response.json({ data: [{ id: 'available' }] });
+  });
+  const opts = { providerId: 'relay' };
+  await api.providers.listModels(opts);
+  await callOpenTvMcpTool('opentv_list_models', { ...opts, refresh: true }, api);
+  assert.equal(calls, 2);
+});
+
+test('partial catalogs replace stale fast results and retain the aggregate throttle for other providers', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  await api.save({ id: 'fal', enabled: true, apiKey: 'mock', baseUrl: 'https://fal.invalid' });
+  let offline = false;
+  let fal = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('fal.invalid')) fal++;
+    if (url.includes('saved.invalid') && !offline) return Response.json({ data: [{ id: 'old-model' }] });
+    return new Response(null, { status: 502 });
+  });
+  const hasRelay = (models: Array<{ providerId: string }>) => models.some(model => model.providerId === 'relay');
+  assert.equal(hasRelay(await api.providers.listModels()), true);
+  offline = true;
+  assert.equal(hasRelay(await api.providers.listModels({ refresh: true })), false);
+  assert.equal(hasRelay(await api.providers.listModelsFast()), false);
+  const query = { query: 'uncached' };
+  await api.providers.listModels(query);
+  assert.ok(fal > 0);
+  const before = fal;
+  for (let i = 0; i < 5; i++) await api.providers.listModels(query);
+  assert.equal(fal, before);
+});
+
+for (const retry of ['automatic', 'background'] as const) {
+  test(`a delayed ${retry} catalog cannot overwrite manual recovery`, async t => {
+    const api = await fixture(t);
+    await api.save({ id: 'relay', enabled: true });
+    await api.save({ id: 'fal', enabled: true, apiKey: 'mock', baseUrl: 'https://slow.invalid' });
+    const started = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<Response>();
+    let relay = 0;
+    let fal = 0;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      if (url.includes('saved.invalid')) {
+        if (++relay === 1) throw Error('offline');
+        return Response.json({ data: [{ id: 'recovered' }] });
+      }
+      if (url.includes('slow.invalid') && ++fal === 1) {
+        started.resolve();
+        return delayed.promise;
+      }
+      return new Response(null, { status: 502 });
+    });
+    await api.providers.listModels({ providerId: 'relay' });
+    const earlier = api.providers.listModels({ retry });
+    await started.promise;
+    const active = await api.providers.listModels({ refresh: true, retry: 'manual' });
+    delayed.resolve(new Response(null, { status: 502 }));
+    await earlier;
+    assert.ok(active.some(m => m.id === 'recovered'));
+    assert.ok((await api.providers.listModelsFast()).some(m => m.id === 'recovered'));
+  });
+}
+
+test('a newer manual refresh can cache a recovered provider while another stays offline', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  await api.save({ id: 'offline', enabled: true, kind: 'openai-compatible', baseUrl: 'https://offline.invalid' });
+  await api.save({ id: 'fal', enabled: true, apiKey: 'mock', baseUrl: 'https://slow.invalid' });
+  const started = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  const automatic = Promise.withResolvers<Response>();
+  const manual = Promise.withResolvers<Response>();
+  const recovered = Promise.withResolvers<void>();
+  let fal = 0;
+  let ready = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (ready && url.includes('saved.invalid')) {
+      recovered.resolve();
+      return Response.json({ data: [{ id: 'recovered' }] });
+    }
+    if (url.includes('slow.invalid')) {
+      started.resolve();
+      return ++fal === 1 ? automatic.promise : manual.promise;
+    }
+    return new Response(null, { status: 502 });
+  });
+  for (const providerId of ['relay', 'offline']) await api.providers.listModels({ providerId });
+  const first = api.providers.listModels();
+  await started.promise;
+  ready = true;
+  const refresh = api.providers.listModels({ refresh: true, retry: 'manual' });
+  await recovered.promise;
+  automatic.resolve(new Response(null, { status: 502 }));
+  await first;
+  manual.resolve(new Response(null, { status: 502 }));
+  assert.ok((await refresh).some(m => m.id === 'recovered'));
+  assert.ok((await api.providers.listModelsFast()).some(m => m.id === 'recovered'));
+});
+
+test('a provider-specific sync only overrides that provider’s backoff', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  await api.save({ id: 'other', kind: 'openai-compatible', enabled: true, baseUrl: 'https://other.invalid' });
+  const hosts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    hosts.push(new URL(url).hostname);
+    return new Response(null, { status: 502 });
+  });
+  await api.providers.listModels({ providerId: 'relay' });
+  await api.providers.listModels({ providerId: 'other' });
+  hosts.length = 0;
+  await api.providers.listModels({ refresh: true, retry: 'manual', retryProvider: 'other' });
+  assert.deepEqual(hosts.filter(host => ['saved.invalid', 'other.invalid'].includes(host)), ['other.invalid']);
+});
+
+test('a suppressed foreground lookup keeps the original recovery deadline', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    return Response.json({ data: [{ id: 'available' }] });
+  });
+  const opts = { providerId: 'relay' };
+  await api.providers.listModels({ ...opts, retry: 'background' });
+  t.mock.timers.tick(1000);
+  await api.providers.listModels(opts);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(4000);
+  assert.equal((await api.providers.listModels(opts))[0]?.id, 'available');
+});
+
+test('same-query catalog caching respects retry deadlines for network and HTTP failures', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    if (calls === 2) return new Response(null, { status: 502 });
+    return Response.json({ data: [{ id: 'available' }] });
+  });
+  const lookup = () => api.providers.listModels({ providerId: 'relay' });
+  await lookup();
+  for (const [index, delay] of [5000, 10_000].entries()) {
+    t.mock.timers.tick(delay - 1);
+    await lookup();
+    assert.equal(calls, index + 1);
+    t.mock.timers.tick(1);
+    await lookup();
+    assert.equal(calls, index + 2);
+  }
+  assert.equal((await lookup())[0]?.id, 'available');
+  assert.equal(calls, 3);
+});
+
+test('a cancelled waiter cannot cache an empty catalog ahead of the shared fetch', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  const started = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, 'fetch', async () => {
+    started.resolve();
+    return (await result.promise).clone();
+  });
+  const opts = { providerId: 'relay' };
+  const controller = new AbortController();
+  const request = api.providers.listModels({ ...opts, signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await assert.rejects(request, { name: 'AbortError' });
+  result.resolve(Response.json({ data: [{ id: 'available' }] }));
+  assert.equal((await api.providers.listModels(opts))[0]?.id, 'available');
+});
+
+test('a successful connection test releases partial aggregate catalogs before their deadline', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    return Response.json({ data: [{ id: 'recovered' }] });
+  });
+  const lookup = () => api.providers.listModels({ providerId: 'relay' });
+  assert.deepEqual(await lookup(), []);
+  assert.equal((await api.providers.testProvider('relay')).ok, true);
+  assert.equal((await lookup())[0]?.id, 'recovered');
+});
+
+test('AtlasCloud failure still blocks unqualified media routing across providers', async t => {
+  const { providers } = await fixture(t);
+  const request = { model: 'shared-image' };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('atlas.invalid')) throw Error('offline');
+    return Response.json({ data: [{ id: request.model }] });
+  });
+  const select = await providers.mediaCatalog([request], [
+    { id: 'atlascloud', name: 'Atlas', kind: 'atlascloud', enabled: true, baseUrl: 'https://atlas.invalid', apiKey: 'mock' },
+    { id: 'media', name: 'Media', kind: 'openai-compatible', enabled: true, baseUrl: 'https://media.invalid', apiKey: 'mock' },
+  ]);
+  assert.equal(select('image', { ...request, providerId: 'media' }).entry?.providerId, 'media');
+  assert.equal(select('image', request).entry, undefined);
 });

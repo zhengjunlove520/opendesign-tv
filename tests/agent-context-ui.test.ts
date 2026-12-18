@@ -2,37 +2,7 @@ import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { CanvasDocument } from '../shared/types.ts';
-
-function canvasFixture(id = 'a', revision = 'r0') {
-  return {
-    projectId: 'p', id, revision, name: id, nodes: [], edges: [],
-    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-    viewport: { x: 0, y: 0, zoom: 1 }, consistencyLock: { locked: false, characterIds: [] },
-  } satisfies CanvasDocument;
-}
-
-function sessionFixture(id = 's', canvasId = 'a', modelId = 'model') {
-  return { id, projectId: 'p', canvasId, agentId: 'codex', modelId, messages: [] };
-}
-
-async function loadUi(t: TestContext) {
-  const vite = await createTestViteModuleLoader(t);
-  Object.assign(globalThis, {
-    document: { documentElement: { setAttribute() {}, style: {} } },
-    window: { matchMedia: () => ({ matches: false }), setTimeout, clearTimeout },
-  });
-  const { useAppStore: store, initializeStore } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
-  const mount = initializeStore({ get: () => null, set() {} });
-  t.after(async () => {
-    await mount.dispose();
-    Reflect.deleteProperty(globalThis, 'document');
-    Reflect.deleteProperty(globalThis, 'window');
-  });
-
-  const { api, ApiError } = await vite.ssrLoadModule('/src/api/client.ts');
-  const { canvasSaves } = await vite.ssrLoadModule('/src/store/canvasSaves.ts');
-  return { store, api, ApiError, canvasSaves, vite, mount };
-}
+import { canvasFixture, loadUi, sessionFixture } from './helpers/agent-context-fixture.ts';
 
 test('agent turns wait for edits on the canvas chosen at send time', async (t) => {
   const { store, api, ApiError } = await loadUi(t);
@@ -282,10 +252,10 @@ test('OPEND-7245: node and workflow toasts localize a 403 plan rejection in both
   const { store, api, ApiError } = await loadUi(t);
   const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }] };
   const messages: string[] = [];
-  store.setState({
-    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
-    pushToast: (message: string) => messages.push(message),
-  });
+  Object.assign(window, { __OPENTV_DESKTOP__: { canvasDrafts: async () => ({}) } });
+  store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    projects: [{ id: 'p', rootDir: '/films' }], accountStatus: { signedIn: false },
+    pushToast: (message: string) => messages.push(message) });
   api.saveCanvas = async (_: string, doc: unknown) => doc;
   api.runNode = api.runWorkflow = async () => {
     throw new ApiError('HTTP 403: {"error":"raw upstream body"}', 403, { billing: { code: 'tier_limit_exceeded' } });
@@ -392,6 +362,99 @@ test('advance our own queued edit from the last PUT, never from an external writ
   assert.equal(sent, 0);
   api.saveCanvas = async (_: string, doc: unknown) => doc;
 });
+
+for (const timing of ['in flight', 'acknowledged', 'superseded']) {
+  test(`Generate during autosave keeps the validated snapshot when the save is ${timing}`, async t => {
+    const { store, api } = await loadUi(t);
+    const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'image', position: { x: 0, y: 0 }, data: { prompt: 'Rain' } }] };
+    const { saveActiveCanvas, runNode } = store.getState();
+    const revisions: string[] = [];
+    const runs: string[] = [];
+    api.saveCanvas = async (_: string, doc: CanvasDocument) => {
+      revisions.push(doc.revision!);
+      return { ...doc, revision: 'r' + revisions.length };
+    };
+    api.runNode = async (_p: string, _c: string, _n: string, _overrides: unknown, revision: string) => {
+      runs.push(revision);
+      return {};
+    };
+    store.setState({
+      activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+      refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
+      // Arrange both orderings at the boundary between async validation and the run's flush.
+      saveActiveCanvas: async () => {
+        const autosave = saveActiveCanvas(true);
+        if (timing !== 'in flight') await autosave;
+        if (timing === 'superseded') {
+          const saved = store.getState().getActiveCanvas();
+          store.setState({ canvases: { 'p:a': { ...saved, name: 'later edit' } } });
+        }
+        await saveActiveCanvas(true);
+        await autosave;
+      },
+    });
+    await runNode('shot');
+    assert.deepEqual(revisions, timing === 'in flight' ? ['r0'] : ['r0', 'r1']);
+    assert.deepEqual(runs, timing === 'superseded' ? [] : [timing === 'in flight' ? 'r1' : 'r2']);
+  });
+}
+
+for (const scenario of ['pending edit', '409 merge', '409 merge with failed PUT'] as const) {
+  test(`Generate joins the rebased save after a ${scenario}`, async t => {
+    const { store, api, ApiError, canvasSaves } = await loadUi(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'image', position: { x: 0, y: 0 }, data: { prompt: 'Rain' } }] };
+    const writes: CanvasDocument[] = [];
+    const runs: string[] = [];
+    const rebased = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { saveActiveCanvas, updateNode, runNode } = store.getState();
+    store.setState({
+      activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+      refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
+      saveActiveCanvas: async (immediate: boolean) => {
+        const saving = saveActiveCanvas(immediate);
+        // Let the rebased PUT finish only once Generate has joined it.
+        if (immediate) release.resolve();
+        await saving;
+      },
+    });
+    api.getCanvas = async () => ({ ...canvas, name: 'Remote', revision: 'r1' });
+    api.saveCanvas = async (_: string, doc: CanvasDocument) => {
+      writes.push(doc);
+      if (writes.length === 1) {
+        if (scenario !== 'pending edit') throw new ApiError('conflict', 409);
+        return { ...doc, revision: 'r1' };
+      }
+      rebased.resolve();
+      if (scenario === '409 merge with failed PUT' && writes.length === 2) throw new Error('offline');
+      await release.promise;
+      return { ...doc, revision: 'r2' };
+    };
+    api.runNode = async (_p: string, _c: string, _n: string, _overrides: unknown, revision: string) => {
+      runs.push(revision);
+      return {};
+    };
+
+    updateNode('shot', { prompt: scenario === 'pending edit' ? 'First' : 'Edited' });
+    const autosave = canvasSaves.flush('p:a');
+    if (scenario === 'pending edit') updateNode('shot', { prompt: 'Edited' });
+    await rebased.promise;
+    const retry = scenario === '409 merge with failed PUT';
+    if (retry) {
+      await autosave;
+      assert.equal(canvasSaves.status(), 'error');
+    }
+    assert.equal(store.getState().getActiveCanvas(), writes[1]);
+    await runNode('shot');
+    await autosave;
+    assert.deepEqual(writes.map(doc => doc.revision), retry ? ['r0', 'r1', 'r1'] : ['r0', 'r1']);
+    assert.equal(writes.at(-1)!.nodes[0].data.prompt, 'Edited');
+    if (scenario !== 'pending edit') assert.equal(writes.at(-1)!.name, 'Remote');
+    assert.equal(canvasSaves.status(), 'synced');
+    assert.deepEqual(runs, ['r2']);
+  });
+}
 
 test('empty selection and save failure never start local generation', async (t) => {
   const { store, api } = await loadUi(t);
@@ -910,7 +973,7 @@ test('cancelling a delete after a failed save retains the pending document for r
   const { store, api, canvasSaves, a } = await loadCanvasDeletion(t);
   let prompts = 0;
   let deletes = 0;
-  Object.assign(window, { confirm: () => { prompts++; return false; } });
+  store.setState({ requestConfirmation: () => { prompts++; return false; } });
   api.saveCanvas = async () => { throw new Error('offline'); };
   api.deleteCanvas = async () => { deletes++; };
   const { saveActiveCanvas, deleteCanvas } = store.getState();
@@ -990,7 +1053,7 @@ test('OPEND-7403: retry queries a timed out video and requires confirmation for 
   await runNode('shot');
   assert.deepEqual(calls, ['check job-one', 'check job-one']);
   const prompts: string[] = [];
-  Object.assign(window, { confirm: (message: string) => { prompts.push(message); return prompts.length === 2; } });
+  store.setState({ requestConfirmation: (message: string) => { prompts.push(message); return prompts.length === 2; } });
   order.status = 'saved';
   await runNode('shot');
   assert.match(prompts[0], /vid-one.*recovered.*another charge/);
@@ -1018,7 +1081,7 @@ test('OPEND-7232: confirm once for outstanding orders in the resolved workflow s
   });
   const prompts: string[] = [];
   let consent = false;
-  Object.assign(window, { confirm: (message: string) => { prompts.push(message); return consent; } });
+  store.setState({ requestConfirmation: (message: string) => { prompts.push(message); return consent; } });
   let submissions = 0;
   api.saveCanvas = async (_: string, doc: unknown) => doc;
   api.runWorkflow = api.runNode = async () => { submissions++; return {}; };
@@ -1185,7 +1248,7 @@ test('OPEND-7199: expanding a run into other director branches requires confirma
     edges: [{ source: 'director', target: 'old' }, { source: 'director', target: 'current' }],
   };
   const confirmations: string[] = [];
-  window.confirm = message => { confirmations.push(message ?? ''); return false; };
+  store.setState({ requestConfirmation: (message: string) => { confirmations.push(message); return false; } });
   const submitted: unknown[] = [];
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
@@ -1201,7 +1264,7 @@ test('OPEND-7199: expanding a run into other director branches requires confirma
   await runWorkflow({ nodeIds: ['old'] });
   assert.equal(confirmations.length, 2);
   assert.deepEqual(submitted, [{ nodeIds: ['old'] }]);
-  window.confirm = () => true;
+  store.setState({ requestConfirmation: () => true });
   await runStaleNodes();
   assert.deepEqual(submitted[1], { nodeIds: ['old'] });
 });
@@ -1231,4 +1294,199 @@ test('opening a project or tab publishes the canvas before media validation and 
   first.resolve({ stale: {} });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(store.getState().canvasMediaHealth['p:a'], { current: {} });
+});
+
+test('home tracking retains only the edited draft ID for each account and workspace', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { agentDraftScope } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const first = agentDraftScope({ signedIn: true, userId: 'a', workspaceId: 'team' });
+  const second = agentDraftScope({ signedIn: true, userId: 'b', workspaceId: 'team' });
+  const other = agentDraftScope({ signedIn: true, userId: 'a', workspaceId: 'personal' });
+  const submitted = tracking.edit(first, 'one');
+  assert.ok(submitted);
+  assert.equal(tracking.edit(first, 'one changed'), undefined);
+  assert.equal(tracking.id(first), submitted);
+  const next = tracking.edit(second, 'two');
+  const third = tracking.edit(other, 'three');
+  assert.equal(new Set([submitted, next, third]).size, 3);
+  tracking.reset(first);
+  assert.notEqual(tracking.id(first), submitted);
+  assert.equal(tracking.id(second), next);
+  assert.equal(tracking.id(other), third);
+  tracking.edit(second, '  ');
+  assert.notEqual(tracking.edit(second, 'new'), next);
+});
+
+test('attachment and restored home submissions keep their ID through retries and the first edit', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const submitted = tracking.id('local');
+  assert.equal(tracking.id('local'), submitted);
+  assert.equal(tracking.edit('local', 'first edit'), submitted);
+  assert.equal(tracking.edit('local', 'more'), undefined);
+  tracking.reset('local');
+  assert.notEqual(tracking.id('local'), submitted);
+});
+
+test('development browser blocks project draft IDs when the collector is production', async t => {
+  const { api, vite } = await loadUi(t);
+  const tracking = await vite.ssrLoadModule('/src/tracking/tracert.ts');
+  let body: Record<string, unknown> | undefined;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (String(url).endsWith('/tracking/config')) return Response.json({
+      enabled: true, locked: false, tracert: { spmA: 99, endpoint: 'http://127.0.0.1:1/track', environment: 'prod' },
+    });
+    body = JSON.parse(String(init.body));
+    return Response.json({ project: { id: 'proj-11111111' } });
+  });
+  tracking.registerTrackingLoader(async () => { throw new Error('blocked'); });
+  await tracking.initWebTracking({ telemetryEnabled: true });
+  assert.equal(tracking.getTrackingRuntimeStatus().configured, true);
+  await api.createProject({ name: 'project', draftId: 'cbfc04a2-00c9-4e49-854d-af833af9a2fe' });
+  assert.deepEqual(body, { name: 'project' });
+});
+
+test('clearing the last attachment ends only an otherwise empty draft', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const id = tracking.id('team');
+  const otherId = tracking.id('personal');
+  tracking.filesChanged('team', ' ', 1);
+  assert.equal(tracking.id('team'), id);
+  tracking.filesChanged('team', 'new text', 0);
+  assert.equal(tracking.id('team'), id);
+  tracking.filesChanged('team', ' ', 0);
+  assert.notEqual(tracking.id('team'), id);
+  assert.equal(tracking.id('personal'), otherId);
+});
+
+test('removing text while an attachment remains keeps the original edited draft', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const id = tracking.edit('local', 'start');
+  tracking.edit('local', '', 1);
+  tracking.filesChanged('local', '', 1);
+  assert.equal(tracking.id('local'), id);
+  assert.equal(tracking.edit('local', 'again', 1), undefined);
+});
+
+test('deleting a custom Agent removes it locally when the discovery endpoint is disabled', async t => {
+  const { store, api } = await loadUi(t);
+  const retained = { id: 'codex', installed: true };
+  const removed = { id: 'example', isCustom: true, installed: true };
+  store.setState({
+    localAgents: [retained], allLocalAgents: [retained, removed], customAgents: [removed],
+    runtimeConfig: { ...store.getState().runtimeConfig, killSwitches: { localAgentsAutoDetect: false } },
+  });
+  api.listLocalAgents = async () => { throw new Error('Temporarily disabled'); };
+  api.deleteCustomAgent = async () => { throw new Error('failed'); };
+  await assert.rejects(store.getState().deleteCustomAgent(removed.id), /failed/);
+  assert.deepEqual(store.getState().customAgents, [removed]);
+  const disabled = store.getState().runtimeConfig;
+  store.setState({ runtimeConfig: { ...disabled, killSwitches: {} } });
+  const late = Promise.withResolvers<unknown[]>();
+  const started = Promise.withResolvers<void>();
+  api.listLocalAgents = () => { started.resolve(); return late.promise; };
+  const scanning = store.getState().refreshAgents(true);
+  await started.promise;
+  api.listLocalAgents = async () => { throw new Error('Temporarily disabled'); };
+  store.setState({ runtimeConfig: disabled });
+  api.deleteCustomAgent = async () => {};
+  await store.getState().deleteCustomAgent(removed.id);
+  late.resolve([retained, removed]);
+  assert.equal(await scanning, false);
+  assert.deepEqual(store.getState().customAgents, []);
+  assert.deepEqual(store.getState().allLocalAgents, [retained]);
+  assert.deepEqual(store.getState().localAgents, [retained]);
+});
+
+test('disabled discovery preserves cached probe state and skips selection checks', async t => {
+  const { store, api, ApiError } = await loadUi(t);
+  const agent = { id: 'codex', installed: true, probeState: 'unchecked' };
+  let probes = 0;
+  const notices: unknown[] = [];
+  const started = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<void>();
+  api.inspectAgent = async () => { probes++; started.resolve(); return result.promise; };
+  store.setState({ localAgents: [agent], allLocalAgents: [agent], pushToast: (message: unknown) => notices.push(message) });
+  const pending = store.getState().inspectLocalAgent('codex');
+  await started.promise;
+  store.setState({ runtimeConfig: { ...store.getState().runtimeConfig, killSwitches: { localAgentsAutoDetect: false } } });
+  result.reject(new Error('Temporarily disabled'));
+  assert.equal(await pending, null);
+  assert.equal(await store.getState().inspectLocalAgent('codex'), null);
+  assert.equal(probes, 1);
+  store.setState({ runtimeConfig: { ...store.getState().runtimeConfig, killSwitches: {} } });
+  api.inspectAgent = async () => { throw new ApiError('Temporarily disabled', 503); };
+  assert.equal(await store.getState().inspectLocalAgent('codex'), null);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(store.getState().allLocalAgents, [agent]);
+});
+
+test('a cold start without discovery keeps the saved CLI model for a new turn only for its own agent', async t => {
+  const { store, api, vite } = await loadUi(t);
+  const { setupModelId } = await vite.ssrLoadModule('/src/store/agentSend.ts');
+  const config = store.getState().runtimeConfig;
+  store.setState({
+    userSettings: { defaultAgent: { agentId: 'codex', modelId: 'model' } },
+    localAgents: [], modelsLoaded: true, modelsStatus: 'ready',
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvasFixture() },
+    pushToast() {}, refreshProjectAssets: async () => {},
+  });
+  const homeModel = (agentId: string) => setupModelId(store.getState(), { kind: 'home-launch', agentId });
+  assert.equal(homeModel('codex'), '');
+  store.setState({ runtimeConfig: { ...config, killSwitches: { localAgentsAutoDetect: false } } });
+  assert.equal(homeModel('claude'), '');
+  assert.equal(homeModel('codex'), 'model');
+  store.setState({ runtimeConfig: config, restoringAgents: true });
+  assert.equal(homeModel('codex'), 'model');
+  api.listLocalAgents = async () => [{ id: 'codex', models: ['model'] }];
+  assert.equal(await store.getState().refreshAgents(), true);
+  assert.equal(store.getState().restoringAgents, false);
+  store.setState({ localAgents: [], runtimeConfig: { ...config, killSwitches: { localAgentsAutoDetect: false } } });
+  const created: string[] = [];
+  api.createAgentSession = async (_: string, opts: { agentId: string; modelId: string }) => {
+    created.push(opts.agentId, opts.modelId);
+    return sessionFixture();
+  };
+  api.sendAgentMessage = async () => sessionFixture();
+  await store.getState().sendAgentMessage('p', undefined, { canvasId: 'a', content: 'hello', modelId: 'model' });
+  assert.deepEqual(created, ['codex', 'model']);
+});
+
+test('a rejected rescan reports failure before the renderer receives the disabled discovery policy', async t => {
+  const { store, api, ApiError } = await loadUi(t);
+  const cached = [{ id: 'codex' }];
+  store.setState({ allLocalAgents: cached });
+  api.listLocalAgents = async () => { throw new ApiError('Temporarily disabled', 503); };
+  assert.equal(await store.getState().refreshAgents(true), false);
+  assert.equal(store.getState().allLocalAgents, cached);
+  api.listLocalAgents = async () => [];
+  assert.equal(await store.getState().refreshAgents(true), true);
+  assert.deepEqual(store.getState().allLocalAgents, []);
+});
+
+test('custom CLI model edits keep saved models and skip rescanning when discovery is disabled', async t => {
+  const { store } = await loadUi(t);
+  const config = store.getState().runtimeConfig;
+  const edits: unknown[] = [];
+  let scans = 0;
+  store.setState({
+    runtimeConfig: { ...config, killSwitches: { localAgentsAutoDetect: false } },
+    userSettings: { customAgentModels: { codex: ['old'] } },
+    updateUserSettings: async (patch: unknown) => { edits.push(patch); },
+    refreshAgents: async () => { scans++; return true; },
+  });
+  await store.getState().addCustomAgentModel('codex', 'old');
+  await store.getState().addCustomAgentModel('codex', ' new ');
+  assert.deepEqual(edits, [{ customAgentModels: { codex: ['old', 'new'] } }]);
+  assert.equal(scans, 0);
+  store.setState({ runtimeConfig: config });
+  await store.getState().addCustomAgentModel('codex', 'other');
+  assert.equal(scans, 1);
 });

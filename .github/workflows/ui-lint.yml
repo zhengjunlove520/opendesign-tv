@@ -39,7 +39,7 @@ jobs:
           cache-dependency-path: package-lock.json
 
       - name: Install locked dependencies
-        run: npm ci --include=optional
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
 
       - name: Run OpenDesign UI lint
         env:

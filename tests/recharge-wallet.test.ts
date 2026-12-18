@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { pricingContext } from '../web/src/tracking/pricing.ts';
 import { readRechargeWallet } from '../server/recharge-wallet.ts';
 
 const apiUrl = 'https://example.invalid/';
@@ -134,4 +135,22 @@ test('omits firstTopUp when user cannot recharge and degrades safely on malforme
   assert.equal('firstTopUp' in safeWallet, false);
   assert.equal('repeatCampaign' in safeWallet, false);
   mock.mock.restore();
+});
+
+test('Pricing uses the parsed wallet eligibility for first, active repeat and unknown', async t => {
+  const now = Date.UTC(2026, 10, 1);
+  t.mock.method(Date, 'now', () => now);
+  const campaign = { startsAt: new Date(now).toISOString(), endsBefore: new Date(now + 1000).toISOString() };
+  let promo: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    Response.json(url.endsWith('/current') ? current : { ...snapshot, ...promo }));
+  async function kind(fields: Record<string, unknown>) {
+    promo = fields;
+    return pricingContext(true, await readRechargeWallet(apiUrl, token)).recharge_kind;
+  }
+  assert.equal(await kind({ firstRechargeMaxUsd: 3000, manualRechargeCampaign: campaign }), 'first');
+  assert.equal(await kind({ manualRechargeCampaign: campaign }), 'repeat');
+  assert.equal(await kind({}), 'unknown');
+  assert.equal(await kind({ manualRechargeCampaign: { ...campaign, endsBefore: campaign.startsAt } }), 'unknown');
+  assert.equal(await kind({ manualRechargeCampaign: campaign, permissions: { canRecharge: false } }), 'unknown');
 });

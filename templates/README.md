@@ -1,10 +1,10 @@
-# OpenDesign TV Official Workflow Templates
+# OpenTV Official Workflow Templates
 
-This directory stores lightweight, Git-clone-friendly official workflow templates for OpenDesign TV (`templates/workflows/<slug>/`).
+This directory stores lightweight, Git-clone-friendly official workflow templates for OpenTV (`templates/workflows/<slug>/`).
 
 ## Keeping `git clone` Small
 
-OpenDesign TV is an open-source repository designed for fast cloning without corporate VPN or internal credentials:
+OpenTV is an open-source repository designed for fast cloning without corporate VPN or internal credentials:
 
 - **Ordinary Git files must stay `<= 1 MiB`** (enforced on every PR by `scripts/check-repository-storage.ts`).
 - **Large media and multi-canvas project packs** (`.mp4`, `.glb`, `.zip`, reference images) belong in **Git LFS** (`.lfsconfig` sets `fetchexclude = *`, so regular `git clone` only fetches ~130-byte pointers).
@@ -25,7 +25,7 @@ templates/workflows/<slug>/
 
 ## Selecting the Template Source Locally
 
-When starting OpenDesign TV locally (`npm run dev` / `npm start`), control which template catalog source is used via `OPENTV_PRISM_ENV`:
+When starting OpenTV locally (`npm run dev` / `npm start`), control which template catalog source is used via `OPENTV_PRISM_ENV`:
 
 ```bash
 # 1. Default (public Prism Prod CDN: https://r.open-design.ai + R2 bundles)
@@ -41,7 +41,8 @@ OPENTV_PRISM_ENV=off npm run dev
 
 Additional optional overrides (also listed in `.env.example`):
 
-- `OPENTV_PRISM_RESOURCE_ID`: override the Prism Resource UUID (defaults to `59e8f943-a7b5-4279-a93e-63230b575004`).
+- `OPENTV_PRISM_RESOURCE_ID`: override the Prism Resource UUID for canvas workflow templates (defaults to `59e8f943-a7b5-4279-a93e-63230b575004`).
+- `OPENTV_PRISM_INTERACTIVE_RESOURCE_ID`: override the dedicated Prism Resource UUID for Interactive Film-Game templates (`pageId: templates.interactive`, defaults to `3a3b8c12-219a-47b7-a7e3-1f992e7beca8`), physically isolated from `templates.opentv` so legacy clients and the canvas template wall are unaffected. Set to empty string (or `OPENTV_PRISM_ENV=off`) to disable remote interactive CMS lookup and use built-in offline templates only.
 - `OPENTV_TEMPLATE_CACHE_DIR`: override local snapshot and `.opentv.zip` bundle cache directory (defaults to `~/.opentv/cache`).
 
 Inspect live sync status or force a refresh while the server is running:

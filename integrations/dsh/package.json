@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DeepSeek Harness (DSH) Cordis plugin builder, launcher, and packager for OpenDesign TV",
+  "description": "DeepSeek Harness (DSH) Cordis plugin builder, launcher, and packager for OpenTV",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.18.0",
+    "npm": ">=11.10.0"
   },
   "scripts": {
     "build": "node --experimental-strip-types build.ts",

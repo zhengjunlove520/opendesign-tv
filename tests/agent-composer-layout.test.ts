@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -30,8 +31,8 @@ const MOCK_AGENTS = [
   { id: 'agy', label: 'Antigravity', bin: 'agy', installed: true, models: ['gemini-3.1-pro-preview'] },
   { id: 'claude', label: 'Claude Code', bin: 'claude', installed: true, models: ['claude-sonnet-4-6'] },
   { id: 'dsh', label: 'DeepSeek Harness', bin: 'dsh', installed: true, models: ['deepseek-r1'] },
-  { id: 'hermes', label: 'OpenDesign TV Built-in Director', bin: 'hermes', installed: true, models: ['director-pro'] },
-].map((agent) => ({ ...agent, version: '1.0.0', description: agent.label, website: 'https://opendesign.tv' }));
+  { id: 'hermes', label: `${BRAND.displayName} Built-in Director`, bin: 'hermes', installed: true, models: ['director-pro'] },
+].map((agent) => ({ ...agent, version: '1.0.0', description: agent.label, website: BRAND.websiteUrl }));
 
 interface Rect {
   left: number;
@@ -139,13 +140,14 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
         await page.waitForSelector('[data-testid="agent-composer-toolbar"]', { timeout: 15_000 });
         await page.evaluate(() => document.fonts.ready);
 
+        const panel = `aside[aria-label="${BRAND.displayName} Agent"]`;
         const measure = (): Promise<ToolbarSnapshot> =>
-          page.evaluate(() => {
+          page.evaluate(selector => {
             const box = (el: Element): Rect => {
               const r = el.getBoundingClientRect();
               return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
             };
-            const composerBox = document.querySelector('aside[aria-label="OpenDesign TV Agent"] .otv-agent-composer-box')!;
+            const composerBox = document.querySelector(selector + ' .otv-agent-composer-box')!;
             const toolbar = composerBox.querySelector('[data-testid="agent-composer-toolbar"]')!;
             return {
               composerBox: box(composerBox),
@@ -155,7 +157,7 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
               settingsBtn: box(toolbar.querySelector('.otv-composer-settings-btn')!),
               sendBtn: box(toolbar.querySelector('[data-testid="agent-composer-send-btn"]')!),
             };
-          });
+          }, panel);
 
         const assertClean = (snap: ToolbarSnapshot, ctx: string) => {
           assert.ok(snap.rightGroup.left >= snap.leftGroup.right - 0.5, `${ctx}: Left/Right toolbar groups overlap`);
@@ -176,8 +178,8 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
         // Narrow desktop sidebar (1180px)
         await page.setViewport({ width: 1180, height: 800, deviceScaleFactor: 2 });
         await page.waitForFunction(
-          () => (document.querySelector('aside[aria-label="OpenDesign TV Agent"]')?.getBoundingClientRect().width ?? 999) <= 420,
-          { timeout: 5_000 },
+          selector => (document.querySelector(selector)?.getBoundingClientRect().width ?? 999) <= 420,
+          { timeout: 5_000 }, panel,
         );
         const narrowSnap = await measure();
         assertClean(narrowSnap, `[${locale}] 1180px narrow`);

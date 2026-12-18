@@ -33,6 +33,10 @@ test('candidate restarts isolate Vela, workspace, catalogs and charge requests i
     env: {
       HOME: home, PATH: process.env.PATH, TMPDIR: os.tmpdir(),
       OPENTV_API_ENV: build === 'source' ? expected : 'test',
+      OPENTV_TEST_ENDPOINTS: JSON.stringify({
+        api: 'https://api.qa.example.invalid', link: 'https://link.qa.example.invalid',
+        web: 'https://web.qa.example.invalid', go: 'https://go.qa.example.invalid', prism: 'https://prism.qa.example.invalid',
+      }),
       OPENTV_VELA_BIN: path.join(home, 'mock-vela'),
       AMR_HOME: path.join(home, build === 'source' ? 'dev' : build === 'test-feed' ? 'test-feed' : '.amr'),
       VELA_PROFILE: 'test', OPEN_DESIGN_AMR_PROFILE: 'test',
@@ -47,4 +51,22 @@ test('candidate restarts isolate Vela, workspace, catalogs and charge requests i
   run('candidate', 'prod', 'test');
   run('candidate', 'test');
   run('source', 'test');
+});
+
+test('test builds require complete non-production origins and production builds exclude QA config', async () => {
+  const { testEndpointDefine, parseTestEndpoints } = await import('../shared/test-endpoints.ts');
+  const qa = { ...parseTestEndpoints(), api: 'https://qa.example.invalid' };
+  const config = { OPENTV_TEST_ENDPOINTS: JSON.stringify(qa) };
+  assert.throws(() => testEndpointDefine({ OPENTV_API_ENV: 'test' }), /require/);
+  assert.doesNotMatch(testEndpointDefine(config).__OPENTV_TEST_ENDPOINTS__, /qa\.example/);
+  // Vite and the desktop bundler evaluate this module before calling testEndpointDefine.
+  execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
+    "await import('./shared/test-endpoints.ts')"], {
+    env: { OPENTV_API_ENV: 'prod', OPENTV_TEST_ENDPOINTS: 'invalid' },
+  });
+  const injected = testEndpointDefine({ ...config, OPENTV_API_ENV: 'test' });
+  assert.deepEqual(JSON.parse(injected.__OPENTV_TEST_ENDPOINTS__), qa);
+  for (const api of [undefined, 'http://example.org', 'https://x@y.com', 'https://example.org/path', 'https://amr-api.open-design.ai']) {
+    assert.throws(() => parseTestEndpoints(JSON.stringify({ ...qa, api })), /HTTPS origin/);
+  }
 });

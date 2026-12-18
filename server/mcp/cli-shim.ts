@@ -1,14 +1,16 @@
-import { chmod, lstat, mkdir, readFile, readlink, rm, symlink } from 'node:fs/promises';
+import { BRAND } from '../../shared/brand.ts';
+import { chmod, lstat, mkdir, readFile, readlink, realpath, rm, symlink, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
-import { atomicWrite as writeTextAtomic, withConfigLock } from '../agent-models/engine/io.ts';
+import { atomicWrite as writeTextAtomic, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
 import { cliArgs, REPO_ROOT } from '../paths.ts';
 import {
   isEphemeralLinuxAppImage,
   isMacAppTranslocated,
   OPENTV_INSTALLER_APP_VERSION,
+  OPENTV_INSTALLER_OWNER,
   resolveExternalNodeRuntime,
 } from './hosts.ts';
 import { resolveOpenTvHome } from './runtime-state.ts';
@@ -23,6 +25,7 @@ export interface CliShimOptions {
   execPath?: string;
   env?: NodeJS.ProcessEnv;
   linkToBinDir?: string;
+  startup?: boolean;
   appVersion?: string;
 }
 
@@ -87,6 +90,8 @@ export function isEphemeralWindowsPortable(options: {
   return Boolean(env.PORTABLE_EXECUTABLE_DIR?.trim() || env.PORTABLE_EXECUTABLE_FILE?.trim());
 }
 
+const disabledFlag = (home: string) => path.join(home, 'cli-auto-install-disabled');
+
 export function shouldSyncCliShimOnStartup(options: {
   repoRoot?: string;
   platform?: NodeJS.Platform;
@@ -103,7 +108,7 @@ export function shouldSyncCliShimOnStartup(options: {
   ) {
     return false;
   }
-  return true;
+  return !existsSync(disabledFlag(resolveOpenTvHome(env)));
 }
 
 export function buildManagedCliPosixShim(options: {
@@ -111,11 +116,12 @@ export function buildManagedCliPosixShim(options: {
   projectsDir: string;
   nodeCommand: string;
   nodeEnv?: Record<string, string>;
+  packaged?: boolean;
   appVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
   const projectsDir = path.resolve(options.projectsDir);
-  const entryArgs = cliArgs(repoRoot);
+  const entryArgs = cliArgs(repoRoot, options.packaged);
   const envLines: string[] = [];
   if (options.nodeEnv) {
     for (const [k, v] of Object.entries(options.nodeEnv)) {
@@ -134,7 +140,7 @@ export function buildManagedCliPosixShim(options: {
 
   return [
     '#!/usr/bin/env sh',
-    '# Managed by OpenDesign TV — fixed local `opentv` CLI launcher.',
+    `# Managed by ${BRAND.displayName} — fixed local \`opentv\` CLI launcher.`,
     'set -eu',
     ...envLines,
     `exec ${shellQuote(options.nodeCommand)} ${entryArgs.map(shellQuote).join(' ')} "$@"`,
@@ -147,11 +153,12 @@ export function buildManagedCliWindowsCmdShim(options: {
   projectsDir: string;
   nodeCommand: string;
   nodeEnv?: Record<string, string>;
+  packaged?: boolean;
   appVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
   const projectsDir = path.resolve(options.projectsDir);
-  const entryArgs = cliArgs(repoRoot);
+  const entryArgs = cliArgs(repoRoot, options.packaged);
   const lines = [
     '@echo off',
     'setlocal',
@@ -185,7 +192,26 @@ function isDirInPath(dir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platf
     });
 }
 
+interface ManagedLink {
+  file: string;
+  identity: string;
+}
+
+async function linkIdentity(file: string) {
+  const stat = await lstat(file, { bigint: true });
+  if (!stat.isSymbolicLink()) return;
+  return JSON.stringify([await realpath(path.dirname(file)), String(stat.dev), String(stat.ino), String(stat.ctimeNs)]);
+}
+
+function managedLinks(state: { managedBy?: unknown; linkedPaths?: unknown }): ManagedLink[] {
+  if (state.managedBy !== OPENTV_INSTALLER_OWNER || !Array.isArray(state.linkedPaths)) return [];
+  return state.linkedPaths.filter((link): link is ManagedLink =>
+    typeof link?.file === 'string' && path.isAbsolute(link.file) && path.basename(link.file) === 'opentv' &&
+    typeof link.identity === 'string');
+}
+
 interface ExistingCliState {
+  linkedPaths?: ManagedLink[];
   desktopAppPath?: string;
   appVersion?: string;
 }
@@ -202,10 +228,12 @@ async function readExistingCliState(cliStatePath: string): Promise<ExistingCliSt
   if (!existsSync(cliStatePath)) return {};
   try {
     const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as {
+      managedBy?: unknown;
+      linkedPaths?: unknown;
       desktopAppPath?: unknown;
       appVersion?: unknown;
     };
-    const state: ExistingCliState = {};
+    const state: ExistingCliState = { linkedPaths: managedLinks(parsed) };
     if (typeof parsed.desktopAppPath === 'string' && parsed.desktopAppPath.trim() && existsSync(parsed.desktopAppPath.trim())) {
       state.desktopAppPath = parsed.desktopAppPath.trim();
     }
@@ -224,6 +252,7 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
   const lockHome = path.basename(home) === '.opentv' ? path.dirname(home) : home;
 
   return await withConfigLock(lockHome, async () => {
+    if (options.startup && existsSync(disabledFlag(home))) throw new Error('CLI installation disabled by cleanup');
     const platform = options.platform ?? process.platform;
     const execPath = options.execPath ?? process.execPath;
     const repoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
@@ -280,17 +309,19 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
       env.OPENTV_DESKTOP_APP_PATH?.trim() ||
       existingState.desktopAppPath;
 
-    await writeTextAtomic(
+    const linkedPaths = new Map(existingState.linkedPaths?.map(link => [link.file, link]));
+    const saveState = () => writeTextAtomic(
       cliStatePath,
       JSON.stringify(
         {
-          managedBy: '@opentv/installer',
+          managedBy: OPENTV_INSTALLER_OWNER,
           appVersion,
           repoRoot,
           projectsDir,
           binDir,
           shimPath: platform === 'win32' ? (cmdShimPath ?? posixShimPath) : posixShimPath,
           nodeCommand: nodeRuntime.command,
+          ...(linkedPaths.size ? { linkedPaths: [...linkedPaths.values()] } : {}),
           ...(desktopAppPath ? { desktopAppPath } : {}),
           updatedAt: new Date().toISOString(),
         },
@@ -298,6 +329,9 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
         2,
       ) + '\n',
     );
+
+    await saveState();
+    if (!options.startup) await rm(disabledFlag(home), { force: true });
 
     // Optionally create/refresh symlink inside a user PATH bin dir (handling dangling symlinks safely).
     let linkedPath: string | undefined;
@@ -326,6 +360,9 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
       }
       if (canWriteLink) {
         await symlink(posixShimPath, targetLink);
+        const identity = await linkIdentity(targetLink);
+        if (identity) linkedPaths.set(targetLink, { file: targetLink, identity });
+        await saveState();
         linkedPath = targetLink;
       }
     }
@@ -348,5 +385,57 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
       inPath,
       pathHint,
     };
+  });
+}
+
+// Only delete regular files at the fixed install paths. Additional recorded
+// PATH entries have to be symlinks with the exact installer-generated target.
+export async function uninstallManagedCliShim(env: NodeJS.ProcessEnv, desktop = desktopEnvironment) {
+  // Candidate builds share the stable CLI home but never provision its launcher.
+  if (desktop?.candidate || desktop?.testChannel) return;
+  const home = resolveOpenTvHome(env);
+  const stateFile = path.join(home, 'cli-state.json');
+  const lockHome = path.basename(home) === '.opentv' ? path.dirname(home) : home;
+  await withConfigLock(lockHome, async () => {
+    // Do not let the next startup undo cleanup or overwrite an edited shim.
+    // An explicit install-shim command re-enables automatic refresh.
+    await writeTextAtomic(disabledFlag(home), '1\n');
+    const bytes = await readBytes(stateFile);
+    if (!bytes) return;
+    const state = JSON.parse(bytes.toString('utf8'));
+    const binDir = path.join(home, 'bin');
+    const posix = path.join(binDir, 'opentv');
+    const cmd = path.join(binDir, 'opentv.cmd');
+    if (state?.managedBy !== OPENTV_INSTALLER_OWNER || state.binDir !== binDir ||
+        (state.shimPath !== posix && state.shimPath !== cmd)) {
+      throw new Error('Unrecognized CLI installation');
+    }
+    if (existsSync(binDir) && !(await lstat(binDir)).isDirectory()) throw new Error('Unexpected CLI directory');
+    const { repoRoot, projectsDir, nodeCommand, appVersion } = state;
+    const files = [posix];
+    if (state.shimPath === cmd) files.push(cmd);
+    for (const file of files) {
+      const current = await readBytes(file);
+      if (!current) continue;
+      // Legacy state records neither the installer format nor the Electron fallback.
+      const build = file === cmd ? buildManagedCliWindowsCmdShim : buildManagedCliPosixShim;
+      const matches = [true, false].some(packaged =>
+        [undefined, { ELECTRON_RUN_AS_NODE: '1' }].some(nodeEnv => {
+          const expected = build({ repoRoot, projectsDir, nodeCommand, appVersion, nodeEnv, packaged });
+          return current.equals(Buffer.from(expected)) || (file === posix && BRAND.legacy.displayNames.some(name =>
+            current.equals(Buffer.from(expected.replace('# Managed by ' + BRAND.displayName + ' —', '# Managed by ' + name + ' —')))));
+        }));
+      if (!matches) throw new Error('CLI shim has been modified');
+    }
+    for (const { file, identity } of managedLinks(state)) {
+      try {
+        if (await linkIdentity(file) === identity && await readlink(file) === posix) await unlink(file);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+      }
+    }
+    for (const file of files) await rm(file, { force: true });
+    await rm(stateFile);
   });
 }

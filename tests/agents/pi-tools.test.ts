@@ -8,6 +8,7 @@ import type { OpenTvToolContext, OpenTvToolResult } from '../../server/agents/pi
 import { createOpenTvAgentTools } from '../../server/agents/pi-tools.ts';
 import { AgentRuntime, NATIVE_AGENT_TOOLS } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
+import { TemplateStore } from '../../server/projects/templates.ts';
 import { ffmpegMedia, type StitchOptions } from '../../server/media/ffmpeg.ts';
 import { makeValidPng, VALID_MP4_BUFFER, VALID_WAV_BUFFER } from '../fixtures/media.ts';
 import {
@@ -19,11 +20,14 @@ import {
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pi-tools-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+  const templatesPath = path.join(root, 'templates.json');
   const deps = createDefaultMcpDeps({
     projectsRoot: path.join(root, 'projects'),
-    templatesPath: path.join(root, 'templates.json'),
+    templatesPath,
     configPath: path.join(root, 'config.json'),
   });
+  // Keep project-tool tests on the bundled templates instead of a live catalog fetch.
+  deps.templateStore = new TemplateStore(templatesPath, { env: 'off' });
   const { project, canvas } = await deps.projectStore.createProject({ name: 'Test' });
   const ctx: OpenTvToolContext = {
     projectId: project.id, canvasId: canvas.id, mode: 'auto',
@@ -96,7 +100,7 @@ test('native script tools accept a linked parent but refuse a linked project roo
   await assert.rejects(readFile(path.join(dir, 'assets/scripts/new.md')), { code: 'ENOENT' });
 });
 
-test('all 29 project tools execute in process against a session project', async t => {
+test('all 37 project tools execute in process against a session project', async t => {
   const { deps, ctx, tool, tools, root } = await fixture(t);
   const { projectStore, providers } = deps;
   t.mock.method(providers, 'listProviders', async () => []);
@@ -185,8 +189,23 @@ test('all 29 project tools execute in process against a session project', async 
   const project = await projectStore.getProject(ctx.projectId);
   const zip = await readFile(path.join(project.rootDir, exported.relativePath));
   assert.equal(zip.subarray(0, 2).toString(), 'PK');
+  const story = (await call('interactive_create', { mode: 'blank' })).story;
+  assert.ok((await call('interactive_list')).templates.length > 0);
+  const fetched = (await call('interactive_get', { storyId: story.id })).story;
+  await call('interactive_validate', { storyId: story.id, strictMedia: true });
+  await call('interactive_simulate', { storyId: story.id, enumerateAll: true });
+  fetched.title = 'Saved interactive';
+  fetched.nodes[0] = {
+    ...fetched.nodes[0], role: 'ending',
+    ending: { id: 'ending-1', title: 'Ending', kind: 'neutral' },
+    media: { kind: 'image', assetPath: image.relativePath, durationMs: 4000 },
+  };
+  assert.equal((await call('interactive_save', { story: fetched })).story.title, 'Saved interactive');
+  assert.ok((await call('interactive_import_canvas', {})).importedNodes >= 1);
+  const interactiveExport = await call('interactive_export', { storyId: story.id, format: 'zip' });
+  assert.match(interactiveExport.relativePath, /^exports\/[\w.-]+\.zip$/);
   assert.deepEqual(deps.state, {});
-  assert.equal(passed.size, 29);
+  assert.equal(passed.size, 37);
   assert.deepEqual(passed, new Set(tools.map(tool => tool.name)));
 });
 
@@ -249,7 +268,7 @@ test('modes enforce read-only and execution boundaries before invoking handlers'
     }
   }
   for (const name of ['run_node', 'run_workflow', 'cancel_job', 'stitch_video', 'export_project',
-    'build_3d_sculta', 'render_3d_views', 'extract_entities']) {
+    'build_3d_sculta', 'render_3d_views', 'extract_entities', 'interactive_export']) {
     assert.match(text(await tool(name).execute({}, { ...ctx, mode: 'canvas-only' })), /disabled in canvas-only/);
   }
   assert.equal(tool('export_project').readOnly, false);

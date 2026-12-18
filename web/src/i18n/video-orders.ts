@@ -131,9 +131,16 @@ const translations = {
       `仅停止本地等待，${dispatched} 个已提交镜头仍可能扣费，可在任务队列查询。`,
     regenerate: '已有订单会先查询并取回原视频。另下新单可能重复扣费。继续吗？',
     processing: '平台仍在处理，请稍后再查',
+    reconciling: '提交结果待确认，请勿重复下单。可稍后继续查询并取回。',
     failed: '平台任务未成功',
     recovered: '已取回原视频',
     recoveryError: '取回失败',
+    switchedPending: (id: string) => `正在查询旧单（${id}），当前模型尚未提交。`,
+    orderChanged: '视频订单已变化，未提交新订单。请核对后再操作。',
+    checkOriginal: '查询旧单',
+    confirmNewOnce: '确认新建一次',
+    confirmNewOnceWarning: (id: string) => `旧单（${id}）仍待确认，之后仍可能成功并扣费。按当前设置新建一次可能重复扣费。旧单的结果之后仍可取回，会另存为一个版本，不覆盖新结果。确认新建吗？`,
+    superseded: '已按新设置下单。旧单结果取回后另存为版本，不覆盖当前视频。',
   },
   'en-US': {
     original: 'Original workspace',
@@ -156,10 +163,46 @@ const translations = {
       `Stopped locally. ${dispatched} submitted shot(s) may still incur charges. Check Jobs for updates.`,
     regenerate: 'Existing orders will be checked for the original video. A new order may incur another charge. Continue?',
     processing: 'Still processing. Check again later.',
+    reconciling: 'Submission result pending confirmation. Do not place another order. Check and recover later.',
     failed: 'The platform task did not succeed.',
     recovered: 'Original video recovered.',
     recoveryError: 'Recovery failed',
+    switchedPending: (id: string) => `Checking original task ${id}. The current model has not been submitted.`,
+    orderChanged: 'The video order changed. No new order was placed. Check it and try again.',
+    checkOriginal: 'Check original order',
+    confirmNewOnce: 'Confirm one new order',
+    confirmNewOnceWarning: (id: string) => `Original task ${id} is still unconfirmed and may still succeed and be charged. One new order with the current settings may incur another charge. You can still recover the original result later. It is saved as another version and does not replace the new result. Place a new order?`,
+    superseded: 'New order placed. A recovered original video is saved as another version and does not replace the current video.',
   },
 };
 
-export const videoOrders = { ...translations, 'ja-JP': translations['en-US'], 'ko-KR': translations['en-US'] };
+// Only the model switch copy is translated. Other entries use English.
+const switchCopy = {
+  'ja-JP': {
+    switchedPending: (id: string) => `元の注文（${id}）を確認しています。現在のモデルはまだ送信されていません。`,
+    orderChanged: '動画の注文が変わりました。新規注文は送信していません。確認してからやり直してください。',
+    checkOriginal: '元の注文を確認',
+    confirmNewOnce: '新規注文を1回確定',
+    confirmNewOnceWarning: (id: string) => `元の注文（${id}）はまだ未確定で、後で成功して課金される可能性があります。現在の設定で新規注文を1回行うと、重複して課金される場合があります。元の注文の結果は後で取得でき、別バージョンとして保存され、新しい結果を上書きしません。新規注文しますか？`,
+    superseded: '新しい設定で注文しました。元の注文の動画を取得すると別バージョンとして保存され、現在の動画は上書きされません。',
+  },
+  'ko-KR': {
+    switchedPending: (id: string) => `기존 주문(${id})을 확인하는 중입니다. 현재 모델은 아직 제출되지 않았습니다.`,
+    orderChanged: '영상 주문이 변경되었습니다. 새 주문은 넣지 않았습니다. 확인한 뒤 다시 시도하세요.',
+    checkOriginal: '기존 주문 확인',
+    confirmNewOnce: '새 주문 1회 확인',
+    confirmNewOnceWarning: (id: string) => `기존 주문(${id})은 아직 확인되지 않았으며 나중에 성공해 요금이 청구될 수 있습니다. 현재 설정으로 새 주문을 1회 넣으면 중복 청구될 수 있습니다. 기존 주문의 결과는 나중에도 가져올 수 있으며 별도 버전으로 저장되어 새 결과를 덮어쓰지 않습니다. 새 주문을 넣을까요?`,
+    superseded: '새 설정으로 주문했습니다. 기존 주문의 영상을 가져오면 별도 버전으로 저장되며 현재 영상을 덮어쓰지 않습니다.',
+  },
+};
+
+export const videoOrders = {
+  ...translations,
+  'ja-JP': { ...translations['en-US'], ...switchCopy['ja-JP'] },
+  'ko-KR': { ...translations['en-US'], ...switchCopy['ko-KR'] },
+};
+
+// `needs_reconciliation`: the platform has not confirmed the submission result yet.
+export function pendingOrderNotice(copy: typeof translations['en-US'], waitTimedOut?: boolean | 'needs_reconciliation') {
+  return waitTimedOut === 'needs_reconciliation' ? copy.reconciling : waitTimedOut ? copy.timedOut : copy.pending;
+}

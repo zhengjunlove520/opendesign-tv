@@ -1,3 +1,5 @@
+import { BRAND, BRAND_HOST, BRAND_KEYWORDS, DISPLAY_NAMES, LEGACY_STORAGE_PREFIXES, brandViteDefine } from '../shared/brand.ts';
+import { testEndpointDefine } from '../shared/test-endpoints.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,11 +17,28 @@ const isTest = process.env.OPENTV_TEST_MODE === '1' || !!process.env.NODE_TEST_C
 const apiPort = process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT;
 const apiOrigin = `http://127.0.0.1:${apiPort}`;
 
+const buildEnv = process.env;
 export default defineConfig({
   root: rootDir,
+  define: { ...testEndpointDefine(buildEnv), ...brandViteDefine(buildEnv) },
   base: '/',
   plugins: [
     react(),
+    {
+      name: 'opentv:brand',
+      transformIndexHtml(html) {
+        const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
+        const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+        return html
+          .replaceAll('__OPENTV_DISPLAY_NAME__', () => escape(BRAND.displayName))
+          .replaceAll('__OPENTV_KEYWORDS__', () => escape(BRAND_KEYWORDS))
+          .replaceAll('__OPENTV_HOST__', BRAND_HOST)
+          .replaceAll('__OPENTV_WEBSITE__', BRAND.websiteUrl)
+          .replace('__OPENTV_JSON_NAME__', () => json(BRAND.displayName))
+          .replace('__OPENTV_ALTERNATES__', () => json([...DISPLAY_NAMES.slice(1), BRAND_HOST]))
+          .replace('__OPENTV_LEGACY_THEMES__', () => json(LEGACY_STORAGE_PREFIXES.map(prefix => prefix + 'theme')));
+      },
+    },
     { name: 'opentv:api-environment', apply: 'serve', transformIndexHtml: withApiEnvironment },
     {
       name: 'opentv:theme-storage',
@@ -88,11 +107,18 @@ export default defineConfig({
           if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
             return 'model-catalog';
           }
+          // The root layout loads translations before editing starts. Keep
+          // discard available offline without preloading all locales at boot.
+          if (normalized.endsWith('/web/src/store/discardCanvas.ts') ||
+              normalized.endsWith('/web/src/i18n/index.ts')) {
+            return 'canvas-discard';
+          }
           // Keep the store's framework-independent canvas code out of the entry bundle.
           if (
             normalized.endsWith('/shared/canvas-graph.ts') ||
             normalized.endsWith('/shared/canvas-ports.ts') ||
             normalized.endsWith('/web/src/store/canvasSaves.ts') ||
+            normalized.endsWith('/web/src/store/writeCanvas.ts') ||
             normalized.endsWith('/web/src/store/reconcileCanvas.ts')
           ) {
             return 'canvas-core';

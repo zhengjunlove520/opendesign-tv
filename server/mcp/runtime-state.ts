@@ -1,11 +1,12 @@
+import type { McpSession } from './session.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import lockfile from 'proper-lockfile';
 import { resolveRuntimeStatePath } from './runtime-path.ts';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { renameWithRetry } from '../rename-with-retry.ts';
+import { prepareConfigDirectory, writePrivateConfig } from '../providers/private-config.ts';
 
 export { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
@@ -15,6 +16,10 @@ export function desktopProfileId(configPath: string) {
 }
 
 export interface OpenTvRuntimeState {
+  instance?: string;
+  apiToken?: string;
+  mcpToken?: string;
+  mcpProfile?: McpSession['profile'];
   desktop?: { profile: string; instance: string };
   pid: number;
   port: number;
@@ -79,17 +84,11 @@ export async function writeRuntimeState(
   state: OpenTvRuntimeState,
   runtimePath = resolveRuntimeStatePath(),
 ): Promise<void> {
-  await mkdir(path.dirname(runtimePath), { recursive: true });
+  await prepareConfigDirectory(runtimePath);
   await withRuntimeLock(runtimePath, async () => {
     const current = await readRuntimeState(runtimePath);
     if (current && current.pid !== state.pid && isLive(current.pid)) return;
-    const tmpPath = `${runtimePath}.tmp-${process.pid}-${randomUUID()}`;
-    try {
-      await writeFile(tmpPath, JSON.stringify(state, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-      await renameWithRetry(tmpPath, runtimePath);
-    } finally {
-      await rm(tmpPath, { force: true }).catch(() => undefined);
-    }
+    await writePrivateConfig(runtimePath, JSON.stringify(state, null, 2) + '\n', false);
   });
 }
 

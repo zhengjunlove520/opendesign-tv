@@ -1,3 +1,4 @@
+import { BRAND } from '../../../../shared/brand.ts';
 import React from 'react';
 
 export interface TemplateRecommendationItem {
@@ -23,8 +24,8 @@ export interface TemplateRecommendationCardProps {
 }
 
 export function TemplateRecommendationCard({
-  title = 'OpenDesign TV 工业化视频模板推荐',
-  subtitle = '一键复刻到 DSH 右侧分屏 OpenDesign TV 无限画布，串联关键帧、视频、配音与成片导出',
+  title = `${BRAND.displayName} 工业化视频模板推荐`,
+  subtitle = `一键复刻到 DSH 右侧分屏 ${BRAND.displayName} 无限画布，串联关键帧、视频、配音与成片导出`,
   templates,
   onCloneTemplate,
   onOpenStudio,
@@ -35,7 +36,7 @@ export function TemplateRecommendationCard({
         <div className="opentv-dsh-card-heading">
           <div className="opentv-dsh-card-eyebrow">
             <span className="opentv-dsh-card-eyebrow-dot" />
-            <span>OpenDesign TV Studio · Split-Screen Canvas</span>
+            <span>{BRAND.displayName} Studio · Split-Screen Canvas</span>
           </div>
           <h3 className="opentv-dsh-card-title">{title}</h3>
           <p className="opentv-dsh-card-subtitle">{subtitle}</p>

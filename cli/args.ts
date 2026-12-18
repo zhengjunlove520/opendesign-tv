@@ -207,6 +207,16 @@ export function getStringFlag(parsed: ParsedArgv, ...names: string[]): string | 
   return undefined;
 }
 
+export function getQuickAudioFlags(parsed: ParsedArgv, kind: 'audio' | 'image' | 'video') {
+  const voiceId = getStringFlag(parsed, 'voice', 'voice-id');
+  const audioTrackKind = (getStringFlag(parsed, 'kind', 'track-kind') as 'voiceover' | 'bgm' | 'sfx' | undefined) ?? 'voiceover';
+  const quickSpeech = kind === 'audio' && audioTrackKind === 'voiceover';
+  if (quickSpeech && voiceId !== undefined && !voiceId.trim()) {
+    throw new CliError('USAGE_ERROR', 'Option --voice requires a non-empty voice ID.', { exitCode: CLI_EXIT.USAGE });
+  }
+  return { voiceId, audioTrackKind, quickSpeech };
+}
+
 export function getStringListFlag(parsed: ParsedArgv, ...names: string[]): string[] {
   const out: string[] = [];
   for (const name of names) {

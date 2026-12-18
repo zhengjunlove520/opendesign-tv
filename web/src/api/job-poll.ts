@@ -68,7 +68,7 @@ export function abortJobRequests() {
 
 export async function pollJob<T>(
   request: Request, url: string, init: RequestInit = {}, report?: Observer, timeoutMs = 60 * 60_000,
-  onSubmitted?: () => void,
+  onSubmitted?: (job: WorkflowJob) => void,
 ): Promise<T> {
   const deadline = new AbortController();
   const timeout = setTimeout(() => deadline.abort(new DOMException('Job polling timed out', 'TimeoutError')), timeoutMs);
@@ -92,7 +92,7 @@ export async function pollJob<T>(
     const pending: PendingRead = { projectId: job.projectId, terminal: false };
     registered = jobId;
     waiting.set(jobId, pending);
-    onSubmitted?.();
+    onSubmitted?.(job);
     report?.(job);
     let failures = 0;
     let initial = true;

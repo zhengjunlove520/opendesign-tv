@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './helpers/browser.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
@@ -25,12 +26,6 @@ function resolveChromePath(): string | null {
 }
 
 describe('Usage header & Storyboard layout regressions (OPEND-7311, OPEND-7314)', () => {
-  const tempDirs: string[] = [];
-
-  after(async () => {
-    await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)));
-  });
-
   it('keeps canonical UsageView header buttons and Storyboard overflow guards in source', async () => {
     const [usageTsx, globalCss, storyboardTsx, storyboardCss] = await Promise.all([
       readFile(path.join(REPO_ROOT, 'web', 'src', 'components', 'home', 'UsageView.tsx'), 'utf8'),
@@ -63,7 +58,12 @@ describe('Usage header & Storyboard layout regressions (OPEND-7311, OPEND-7314)'
     }
 
     const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-usage-sb-layout-'));
-    tempDirs.push(tmpRoot);
+    // This test covers the signed-out header. Signed-in users refresh next to the balance.
+    manageOpenDesignFixture(t, tmpRoot).setEnvironment({
+      HOME: tmpRoot, USERPROFILE: tmpRoot, AMR_HOME: tmpRoot, LOCALAPPDATA: tmpRoot,
+      XDG_DATA_HOME: tmpRoot, OPENTV_VELA_BIN: path.join(tmpRoot, 'no-vela'), OPENTV_TELEMETRY: '0',
+      PATH: process.env.PATH,
+    });
 
     const handle = await createServer({
       port: 0,

@@ -1,13 +1,18 @@
 # Verify what NSIS actually installs, including its embedded uninstaller.
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'Signing.psm1') -Force
+$timestampOrganizations = Get-TimestampOrganizations (Get-SigningConfig)
 $vendors = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'opentv-vendors.json') |
     ConvertFrom-Json -AsHashtable
 
 function Test-SignedFile([string]$Path, [string]$RelativePath) {
-    & $env:SIGNTOOL_PATH verify /pa /all $Path *> $null
+    $vendor = $RelativePath -and $vendors.ContainsKey($RelativePath)
+    # /tw fails our own files without a timestamp. Vendor files keep their original signatures.
+    $timestamp = @(if (!$vendor) { '/tw' })
+    & $env:SIGNTOOL_PATH verify /pa /all @timestamp $Path *> $null
     if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed for $Path" }
 
-    if ($RelativePath -and $vendors.ContainsKey($RelativePath)) {
+    if ($vendor) {
         if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $vendors[$RelativePath]) {
             throw "Installed vendor binary differs from the verified original at $Path"
         }
@@ -22,10 +27,9 @@ function Test-SignedFile([string]$Path, [string]$RelativePath) {
         ($script:thumbprint -and $cert.Thumbprint -ne $script:thumbprint)) {
         throw "Invalid signature or unexpected Certum publisher on $Path"
     }
-    # SignTool validates trust. Bind the countersigner to Certum's TSA as well.
-    $tsa = $signature.TimeStamperCertificate
-    if (!$tsa -or $tsa.GetNameInfo('SimpleName', $true) -ne 'Certum Timestamping 2021 CA') {
-        throw "Missing or unexpected Certum timestamp authority on $Path"
+    # SignTool validates trust. Bind the countersigner to a configured TSA operator as well.
+    if (!(Test-TimestampIssuer $signature.TimeStamperCertificate $timestampOrganizations)) {
+        throw "Missing or unexpected timestamp authority on $Path"
     }
     $script:thumbprint = $cert.Thumbprint
     if (!$RelativePath) { $script:publisher = $cert.GetNameInfo('SimpleName', $false) }

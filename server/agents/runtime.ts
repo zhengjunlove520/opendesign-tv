@@ -1,7 +1,9 @@
+import { BRAND } from '../../shared/brand.ts';
+import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
-import { hasTextHistory } from '../../shared/agent-session-utils.ts';
+import { hasTextHistory, type CreateSessionInput, type UpdateAgentSessionPatch } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
@@ -75,7 +77,7 @@ import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
-import { CanvasRevisionConflictError, computeCanvasRevision, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { CanvasRevisionConflictError, computeCanvasRevision, ProjectStore, readJsonFile, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import {
   audioTrackForBinding,
   loadGraphModels,
@@ -112,45 +114,24 @@ import {
   type ProviderAdapterCallbacks,
 } from './adapters.ts';
 import {
-  agentInvocation,
-  discoverLocalAgents,
-  getBuiltinAgentDef,
-  resolveAgentIdAlias,
-  resolveDiscoveredAgentBinary,
+  agentInvocation, discoverLocalAgents, getBuiltinAgentDef, resolveAgentIdAlias, resolveDiscoveredAgentBinary,
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
 import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
+import { nativeModelSummary, portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
-import {
-  resolveTrackingBillingRoute,
-  type TrackingBillingRoute,
-} from '../../shared/tracking-config.ts';
+import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
-function parseAgentModelTracking(rawModelId?: string): {
-  modelId?: string;
-  modelProvider?: string;
-  billingRoute?: TrackingBillingRoute;
-} {
+function parseAgentModelTracking(rawModelId?: string) {
   const trimmed = rawModelId?.trim();
   if (!trimmed || trimmed === 'default') return {};
   if (trimmed.startsWith('opendesign:')) {
-    return {
-      modelId: trimmed.slice('opendesign:'.length),
-      modelProvider: 'opendesign-account',
-      billingRoute: 'platform',
-    };
+    return { modelId: trimmed.slice('opendesign:'.length), modelProvider: 'opendesign-account' };
   }
   const parsed = agentModelRequest(trimmed);
-  if (parsed.providerId) {
-    return {
-      modelId: parsed.model,
-      modelProvider: parsed.providerId,
-      billingRoute: resolveTrackingBillingRoute(parsed.providerId),
-    };
-  }
-  return { modelId: trimmed };
+  return { modelId: parsed.model, modelProvider: parsed.providerId };
 }
 
 export class TurnInProgressError extends Error {}
@@ -220,6 +201,7 @@ function conversationKey(session: AgentSession): string {
 }
 
 export interface AgentRuntimeDeps {
+  autoDetect?: () => boolean;
   projectStore: ProjectStore;
   providers?: ProviderService;
   executor?: WorkflowExecutor;
@@ -230,23 +212,12 @@ export interface AgentRuntimeDeps {
   repoRoot?: string;
 }
 
-export interface CreateSessionInput {
-  textOnlyTarget?: string;
-  returnSessionId?: string;
-  id?: string;
-  title?: string;
-  agentId?: string;
-  modelId?: string;
-  reasoning?: string;
-  mode?: AgentExecutionMode;
-  permissionMode?: AgentPermissionMode;
-  canvasId?: string;
-}
-
 export class StaleAgentSelectionError extends Error {}
 export class AgentTurnNotSavedError extends Error {}
 
 type TurnReporter = (result: {
+  executionTurnId: string;
+  ttftMs?: number;
   workId: string;
   chatId: string;
   turnId: string;
@@ -295,17 +266,6 @@ export interface SendAgentMessageInput {
   stagePrompt?: string;
   mcpUrl?: string;
   signal?: AbortSignal;
-}
-
-export interface UpdateAgentSessionPatch {
-  localDraft?: AgentSession['localDraft'] | null;
-  title?: string;
-  pinned?: boolean;
-  agentId?: string;
-  modelId?: string;
-  reasoning?: string;
-  mode?: AgentExecutionMode;
-  permissionMode?: AgentPermissionMode;
 }
 
 interface ResolvedMentions {
@@ -423,7 +383,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     function: {
       name: 'get_project_snapshot',
       description:
-        'Read the current OpenDesign TV project metadata, story entities (characters/scenes/props), active canvas nodes, edges, and workspace files.',
+        `Read the current ${BRAND.displayName} project metadata, story entities (characters/scenes/props), active canvas nodes, edges, and workspace files.`,
       parameters: {
         type: 'object',
         properties: {
@@ -495,6 +455,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           aspectRatio: { type: 'string', enum: ['auto', '16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
+          generateAudio: { type: 'boolean' },
           resolution: { type: 'string', enum: NODE_RESOLUTIONS },
         },
         required: ['type', 'title'],
@@ -522,6 +483,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           aspectRatio: { type: 'string' },
           durationSec: { type: 'number' },
+          generateAudio: { type: 'boolean' },
           resolution: { type: 'string' },
         },
         required: ['nodeId'],
@@ -624,6 +586,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 aspectRatio: { type: 'string' },
                 resolution: { type: 'string' },
                 durationSec: { type: 'number' },
+                generateAudio: { type: 'boolean' },
                 voiceId: { type: 'string', description: 'Preserve existing voices. Only omit for a new shot with a declared default. Ask before changing a voice.' },
                 speakerVoice: { type: 'string' },
                 position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
@@ -746,7 +709,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     type: 'function',
     function: {
       name: 'list_project_files',
-      description: 'List files inside the OpenDesign TV project folder.',
+      description: `List files inside the ${BRAND.displayName} project folder.`,
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -970,21 +933,6 @@ function voiceFields(args: Record<string, unknown>): Partial<CanvasNode['data']>
   return typeof voice === 'string' ? { voiceId: voice, speakerVoice: voice } : {};
 }
 
-function summarizeNode(node: CanvasNode): Record<string, unknown> {
-  return {
-    id: node.id,
-    type: node.type,
-    label: node.data.label,
-    status: node.data.status,
-    model: node.data.model,
-    providerId: node.data.providerId,
-    mode: node.data.mode,
-    prompt: node.data.prompt?.slice(0, 240),
-    outputCount: node.data.outputAssets?.length ?? 0,
-    outputs: node.data.outputAssets?.map((a) => ({ id: a.id, relativePath: a.relativePath, kind: a.kind })),
-  };
-}
-
 function dimensionsForAspectRatio(aspectRatio?: AspectRatio): { width: number; height: number } {
   switch (aspectRatio) {
     case '16:9':
@@ -1093,7 +1041,7 @@ async function writeDshModelPatch(
 
 function cliFailureSummary(agentId: string, diagnostic: string): string {
   if (agentId === 'dsh' && /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic)) {
-    return 'DeepSeek Harness 缺少凭据。请在启动 OpenDesign TV 的环境中设置 DEEPSEEK_API_KEY，重启 OpenDesign TV 后重试。';
+    return `DeepSeek Harness 缺少凭据。请在启动 ${BRAND.displayName} 的环境中设置 DEEPSEEK_API_KEY，重启 ${BRAND.displayName} 后重试。`;
   }
   if (agentId === 'hermes' && /--toolsets/i.test(diagnostic)) {
     return '请在 Hermes 的 config.yaml 中配置并启用 mcp_servers.opentv 后重试。';
@@ -1152,10 +1100,9 @@ export function buildLocalCliInvocation(options: {
         // Use a dedicated session server key so it never merges url onto a persistent stdio [mcp_servers.opentv] table.
         ...(mountSessionMcp
           ? [
-              '-c',
-              `mcp_servers.opentv_session.url=${JSON.stringify(mcpUrl)}`,
-              '-c',
-              `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
+              '-c', `mcp_servers.opentv_session.url=${JSON.stringify(mcpUrl)}`,
+              ...codexBearer(mcpUrl),
+              '-c', `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
             ]
           : []),
         '-C',
@@ -1199,10 +1146,7 @@ export function buildLocalCliInvocation(options: {
     const mcpConfigJson = mountSessionMcp
       ? JSON.stringify({
           mcpServers: {
-            opentv: {
-              type: 'http',
-              url: mcpUrl,
-            },
+            opentv: { type: 'http', url: mcpUrl, ...turnHeaders(mcpUrl, true) },
           },
         })
       : undefined;
@@ -1300,7 +1244,7 @@ export async function stageAgySessionMcpPlugin(
       {
         mcpServers: {
           opentv: {
-            url: mcpUrl,
+            url: mcpUrl, ...turnHeaders(mcpUrl),
             timeoutSeconds: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
           },
         },
@@ -1308,7 +1252,7 @@ export async function stageAgySessionMcpPlugin(
       null,
       2,
     ) + '\n',
-    'utf8',
+    { encoding: 'utf8', mode: 0o600 },
   );
 
   const cleanup = async () => {
@@ -1349,7 +1293,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
   const envMap: Record<string, string> = {
     ...(nodeRuntime.env ?? {}),
     OPENTV_PROJECTS_DIR: options.projectsDir,
-    OPENTV_MCP_URL: options.mcpUrl,
+    OPENTV_MCP_URL: options.mcpUrl, ...turnEnvironment(options.mcpUrl),
     ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
   };
   return [
@@ -1365,6 +1309,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
 type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
 
 export class AgentRuntime {
+  private readonly autoDetect: () => boolean;
   readonly projectStore: ProjectStore;
   readonly providers: ProviderService;
   readonly templateStore: TemplateStore;
@@ -1413,6 +1358,7 @@ export class AgentRuntime {
   }
 
   constructor(deps: AgentRuntimeDeps) {
+    this.autoDetect = deps.autoDetect ?? (() => true);
     this.projectStore = deps.projectStore;
     this.providers = deps.providers ?? getProviderService();
     this.templateStore = deps.templateStore ?? new TemplateStore();
@@ -1586,7 +1532,14 @@ export class AgentRuntime {
 
   private async readSession(root: string, projectId: string, id: string): Promise<AgentSession | null> {
     const file = path.join(root, RUNTIME_SESSIONS, `${id}.json`);
-    return this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+    const session = await this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+    if (!session) return null;
+    const receipt = await readJsonFile<unknown>(this.receiptPath(root, id)).catch(error => {
+      if (error?.code !== 'ENOENT') console.warn('Could not load agent read receipt');
+      return undefined;
+    });
+    if (typeof receipt === 'string' && receipt === summarizeAgentSession(session).lastTurnId) session.readTurnId = receipt;
+    return session;
   }
 
   private async readSessionFile(root: string, projectId: string, id: string): Promise<AgentSession | null> {
@@ -1598,6 +1551,7 @@ export class AgentRuntime {
         if (session?.id !== id || !Array.isArray(session.messages)) continue;
         // A linked or imported folder may have been assigned a different ID.
         session.projectId = projectId;
+        delete session.readTurnId;
         // Keep legacy files untouched. The first explicit save writes the
         // current format atomically and shadows the original on later reads.
         return await this.normalizeSession(session, dir === RUNTIME_SESSIONS ? file : undefined);
@@ -1606,6 +1560,22 @@ export class AgentRuntime {
       }
     }
     return null;
+  }
+
+  // Separate receipts preserve portable transcripts, concurrent turns and history order.
+  private receiptPath(root: string, id: string) {
+    return path.join(root, 'agent', 'reads', sanitizeId(id) + '.json');
+  }
+
+  async markSessionRead(projectId: string, id: string, turnId: string): Promise<boolean> {
+    const file = this.receiptPath(await this.resolveProjectDir(projectId), id);
+    return this.withSessionFile(file, async () => {
+      const session = await this.getSession(projectId, id);
+      if (!session || session.id !== id || session.state === 'running' || session.state === 'waiting' ||
+          summarizeAgentSession(session).lastTurnId !== turnId) return false;
+      await writeJsonAtomic(file, turnId);
+      return true;
+    });
   }
 
   async listSessions(projectId: string, opts?: { canvasId?: string }): Promise<AgentSession[]> {
@@ -1627,9 +1597,7 @@ export class AgentRuntime {
       for (const id of ids) {
         const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
         if (!session || (session.accountOwner && session.accountOwner !== owner)) continue;
-        if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) {
-          continue;
-        }
+        if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) continue;
         list.push(session);
       }
       return list.sort((a, b) => {
@@ -1672,7 +1640,7 @@ export class AgentRuntime {
     const active = this.activeRuns.get(runKey(session.projectId, session.id));
     if (active?.session === session) active.guard.advanceQueue(session);
     const file = path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`);
-    await this.withSessionFile(file, () => writeJsonAtomic(file, session));
+    await this.withSessionFile(file, () => writeJsonAtomic(file, { ...session, readTurnId: undefined }));
     return session;
   }
 
@@ -1819,6 +1787,8 @@ export class AgentRuntime {
       for (const dir of [...SESSION_DIRECTORIES].reverse()) {
         await rm(path.join(root, dir, `${sanitizeId(sessionId)}.json`), { force: true });
       }
+      const receipt = this.receiptPath(root, sessionId);
+      await this.withSessionFile(receipt, () => rm(receipt, { force: true }));
       this.queuedReports.delete(JSON.stringify([projectId, sanitizeId(sessionId)]));
       emitEvent({
         type: 'agent:session',
@@ -2122,7 +2092,7 @@ export class AgentRuntime {
 }
 \`\`\``;
 
-    const systemPrompt = `你是 OpenDesign TV Super Agent（AI 短片、漫剧与创意视频导演系统）。
+    const systemPrompt = `你是 ${BRAND.displayName} Super Agent（AI 短片、漫剧与创意视频导演系统）。
 ${TURN_GUIDANCE}
 ${modeHint}
 按需读取项目或具体节点详情。
@@ -2133,7 +2103,7 @@ ${channelModelGuidance}
 执行与排版规范:
 - 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
 - 配音只能使用指定渠道可用的 TEXT-TO-SPEECH 模型。若没有，保留 providerId 和台词，留空 model 并告诉用户缺少 TTS 能力，不要自行改用其他渠道。
-- 修改画布或读取项目信息优先调用对应的 OpenDesign TV 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
+- 修改画布或读取项目信息优先调用对应的 ${BRAND.displayName} 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
 - 搭建多节点工作流时，请在同一轮直接调用 \`batch_build_workflow\`（节点超过 6 个或单条提示词较长时，优先按阶段拆成 2 次精简调用）或 \`create_canvas_node\` + \`connect_nodes\`，不要仅输出“现在开始搭建工作流”之类的过渡文字就结束回复。
 - 执行多步任务时，先调用 \`update_plan\` 拆解清晰步骤并在推进时更新状态（\`pending\` → \`in_progress\` → \`completed\`），让用户实时看到每一步进展；关键阶段之间可用 1–2 句简短进度说明衔接。
 - 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌。
@@ -2525,6 +2495,7 @@ ${choiceHint}
         await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
+            ...portraitChecks(canvas),
             project,
             canvas,
             projectDir,
@@ -2588,6 +2559,8 @@ ${choiceHint}
           aspectRatio: requestedAspectRatio,
           resolution: requestedResolution,
           durationSec: requestedDurationSec,
+          generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
+          imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
           label: String(args.title || `${type.toUpperCase()} 节点`),
@@ -2602,6 +2575,7 @@ ${choiceHint}
             : {}),
           aspectRatio: requestedAspectRatio,
           durationSec: requestedDurationSec,
+          generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
           resolution: requestedResolution,
         };
         if (binding.clearModel) {
@@ -2679,6 +2653,8 @@ ${choiceHint}
         if (role === 'voiceover' || role === 'bgm' || role === 'sfx') patch.audioTrackKind = role;
         if (typeof args.aspectRatio === 'string') patch.aspectRatio = args.aspectRatio as AspectRatio;
         if (typeof args.durationSec === 'number') patch.durationSec = args.durationSec;
+        const generateAudio = args.generateAudio ?? nested.generateAudio;
+        if (typeof generateAudio === 'boolean') patch.generateAudio = generateAudio;
         if (typeof args.resolution === 'string') {
           patch.resolution = args.resolution as CanvasNode['data']['resolution'];
         }
@@ -2695,6 +2671,7 @@ ${choiceHint}
             aspectRatio: patch.aspectRatio ?? target.data.aspectRatio,
             resolution: patch.resolution ?? target.data.resolution,
             durationSec: patch.durationSec ?? target.data.durationSec,
+            generateAudio: patch.generateAudio ?? target.data.generateAudio,
           });
           if (binding.clearModel) {
             patch.model = undefined;
@@ -2720,7 +2697,7 @@ ${choiceHint}
         );
         if (name === 'update_node') {
           emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
-          return { result: { updatedNode: summarizeNode(node), canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision }, nodeId: node.id };
+          return { result: { ...portraitChecks(updatedCanvas, node.id), updatedNode: summarizeNode(node), canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision }, nodeId: node.id };
         }
         emitEvent({
           type: 'canvas:updated',
@@ -2730,7 +2707,7 @@ ${choiceHint}
           payload: { reason: 'agent-update-node', node },
         });
         return {
-          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision },
+          result: { ...portraitChecks(updatedCanvas, node.id), nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision },
           nodeId: node.id,
         };
       }
@@ -2748,7 +2725,7 @@ ${choiceHint}
           canvasId: defaultCanvasId,
           payload: { reason: 'agent-connect-nodes', edge },
         });
-        return { result: { edgeId: edge.id, edge, connected: true, canvasRevision: canvas.revision }, nodeId: edge.target };
+        return { result: { ...portraitChecks(canvas, edge.target), edgeId: edge.id, edge, connected: true, canvasRevision: canvas.revision }, nodeId: edge.target };
       }
       case 'create_story_entity': {
         const entity: StoryEntity = {
@@ -2869,38 +2846,19 @@ ${choiceHint}
         const filename = `final-${randomUUID()}.mp4`;
         const outputPath = path.join(root, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
-        const stitchStartedAt = Date.now();
+        const finishExport = this.tracker?.startExport({
+          workId: projectId, exportKind: 'video_stitch', caller: 'agent', ctx: guard?.trackingContext,
+        });
         try {
           await ffmpegMedia.stitchClips({
             clips,
             ...(audioTracks ? { audioTracks } : {}),
             outputPath,
           });
-          this.tracker?.trackExportFinished({
-            workId: projectId,
-            exportKind: 'video_stitch',
-            format: 'mp4',
-            caller: 'agent',
-            durationMs: Date.now() - stitchStartedAt,
-            outcome: 'success',
-            clipCount: clips.length,
-            hasSubtitles: false,
-            ctx: guard?.trackingContext,
-          });
+          finishExport?.({ outcome: 'success', clipCount: clips.length, hasSubtitles: false });
         } catch (error) {
           const aborted = Boolean(this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal.aborted);
-          this.tracker?.trackExportFinished({
-            workId: projectId,
-            exportKind: 'video_stitch',
-            format: 'mp4',
-            caller: 'agent',
-            durationMs: Date.now() - stitchStartedAt,
-            outcome: aborted ? 'cancelled' : 'failure',
-            clipCount: clips.length,
-            hasSubtitles: false,
-            error,
-            ctx: guard?.trackingContext,
-          });
+          finishExport?.({ outcome: aborted ? 'cancelled' : 'failure', clipCount: clips.length, hasSubtitles: false, error });
           throw error;
         }
         const rel = `videos/${filename}`;
@@ -2982,22 +2940,7 @@ ${choiceHint}
           return { result: { models: [], reason: `Provider "${providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` } };
         }
         return {
-          result: models.slice(0, 30).map((m) => ({
-            id: m.id,
-            displayName: m.displayName,
-            modality: m.modality,
-            providerId: m.providerId,
-            available: true,
-            costTier: m.costTier,
-            priceLabel: m.priceLabel,
-            categories: m.categories,
-            ...(m.modality === 'video' ? {
-              durations: m.capabilities?.durations,
-              supportedModes: m.supportedModes,
-              supportsAudioOutput: m.supportsAudioOutput,
-            } : {}),
-            ...(m.capabilities?.voices?.length || m.capabilities?.defaultVoice || m.capabilities?.voiceRequired ? { capabilities: m.capabilities } : {}),
-          })),
+          result: models.slice(0, 30).map(nativeModelSummary),
         };
       }
       case 'get_canvas': {
@@ -3008,6 +2951,7 @@ ${choiceHint}
             id: canvas.id,
             name: canvas.name,
             revision: canvas.revision,
+            ...portraitChecks(canvas),
             nodes: canvas.nodes.map(summarizeNode),
             edges: canvas.edges,
           },
@@ -3026,6 +2970,8 @@ ${choiceHint}
           aspectRatio: typeof args.aspectRatio === 'string' ? (args.aspectRatio as AspectRatio) : undefined,
           resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
           durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
+          generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
+          imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
           ...(typeof args.label === 'string' ? { label: args.label } : {}),
@@ -3040,6 +2986,7 @@ ${choiceHint}
           ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
           ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
           ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
+          ...(typeof args.generateAudio === 'boolean' ? { generateAudio: args.generateAudio } : {}),
           ...(nodeType === 'audio' ? voiceFields(args) : {}),
         };
         if (binding.clearModel) {
@@ -3120,6 +3067,7 @@ ${choiceHint}
             }
           }
         }
+        const imageInputCounts = new Map<string, number>();
         const legacyImgCount = new Map<string, number>();
         const explicitFirstFrame = new Set<string>();
         const explicitLastFrame = new Set<string>();
@@ -3132,6 +3080,7 @@ ${choiceHint}
           const srcType = aliasTypeMap.get(src);
           const tgtHandle = typeof edge?.targetHandle === 'string' ? edge.targetHandle : '';
           if (srcType === 'image') {
+            imageInputCounts.set(tgt, (imageInputCounts.get(tgt) ?? 0) + 1);
             if (tgtHandle === 'first_frame' || tgtHandle === 'start_frame') {
               explicitFirstFrame.add(tgt);
             } else if (tgtHandle === 'last_frame' || tgtHandle === 'end_frame') {
@@ -3169,6 +3118,7 @@ ${choiceHint}
               providerId: typeof item.providerId === 'string' ? item.providerId : undefined,
               mode: typeof item.mode === 'string' ? item.mode : undefined,
               audioTrackKind: audioTrackForBinding(item),
+              imageInputCount: aliases.reduce((sum, a) => sum + (imageInputCounts.get(a) ?? 0), 0),
               hasFirstFrame: hasFirst,
               hasLastFrame: hasLast,
               hasReferenceImages: hasRef,
@@ -3176,6 +3126,7 @@ ${choiceHint}
               aspectRatio: typeof item.aspectRatio === 'string' ? (item.aspectRatio as AspectRatio) : undefined,
               resolution: typeof item.resolution === 'string' ? item.resolution : undefined,
               durationSec: typeof item.durationSec === 'number' ? item.durationSec : undefined,
+              generateAudio: typeof item.generateAudio === 'boolean' ? item.generateAudio : undefined,
             });
           }),
         );
@@ -3218,6 +3169,7 @@ ${choiceHint}
                 ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
                 ...(item.resolution ? { resolution: item.resolution } : {}),
                 ...(item.durationSec ? { durationSec: item.durationSec } : {}),
+                ...(typeof item.generateAudio === 'boolean' ? { generateAudio: item.generateAudio } : {}),
                 ...(nodeType === 'audio' ? voiceFields(item) : {}),
               };
               if (binding?.clearModel) {
@@ -3284,6 +3236,7 @@ ${choiceHint}
         emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
         return {
           result: {
+            ...portraitChecks(updatedCanvas),
             ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id))),
             createdNodeIds: meta.createdIds,
             refIdMap: Object.fromEntries(meta.refMap.entries()),
@@ -3338,8 +3291,10 @@ ${choiceHint}
         );
         const outName = `final-${randomUUID()}.mp4`;
         const outAbs = path.join(root, 'assets', 'videos', outName);
-        const stitchStartedAt = Date.now();
-        let stitched;
+        const finishExport = this.tracker?.startExport({
+          workId: projectId, exportKind: 'video_stitch', caller: 'agent', ctx: guard?.trackingContext,
+        });
+        let stitched, saved;
         try {
           stitched = await ffmpegMedia.stitchClips({
             clips: resolvedClips,
@@ -3348,42 +3303,21 @@ ${choiceHint}
             width: dims.width,
             height: dims.height,
           });
-          this.tracker?.trackExportFinished({
-            workId: projectId,
-            exportKind: 'video_stitch',
-            format: 'mp4',
-            caller: 'agent',
-            durationMs: Date.now() - stitchStartedAt,
-            outcome: 'success',
-            clipCount: resolvedClips.length,
-            hasSubtitles: false,
-            ctx: guard?.trackingContext,
+          saved = await this.projectStore.registerExistingAsset(projectId, path.relative(root, stitched.outputPath), {
+            kind: 'video',
+            category: 'final',
+            role: 'final',
+            width: stitched.width,
+            height: stitched.height,
+            durationSec: stitched.durationSec,
+            source: 'generated',
           });
+          finishExport?.({ outcome: 'success', clipCount: resolvedClips.length, hasSubtitles: false });
         } catch (error) {
           const aborted = Boolean(this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal.aborted);
-          this.tracker?.trackExportFinished({
-            workId: projectId,
-            exportKind: 'video_stitch',
-            format: 'mp4',
-            caller: 'agent',
-            durationMs: Date.now() - stitchStartedAt,
-            outcome: aborted ? 'cancelled' : 'failure',
-            clipCount: resolvedClips.length,
-            hasSubtitles: false,
-            error,
-            ctx: guard?.trackingContext,
-          });
+          finishExport?.({ outcome: aborted ? 'cancelled' : 'failure', clipCount: resolvedClips.length, hasSubtitles: false, error });
           throw error;
         }
-        const saved = await this.projectStore.registerExistingAsset(projectId, path.relative(root, stitched.outputPath), {
-          kind: 'video',
-          category: 'final',
-          role: 'final',
-          width: stitched.width,
-          height: stitched.height,
-          durationSec: stitched.durationSec,
-          source: 'generated',
-        });
         emitEvent({ type: 'assets:updated', projectId, payload: { asset: saved } });
         return {
           result: { asset: storedAsset(saved, projectId), durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
@@ -3495,6 +3429,7 @@ ${choiceHint}
         if (!node) return { result: { error: `Node not found: ${nodeId}` } };
         return {
           result: {
+            ...portraitChecks(canvas, nodeId),
             node,
             incomingEdges: canvas.edges.filter((e) => e.target === nodeId),
             outgoingEdges: canvas.edges.filter((e) => e.source === nodeId),
@@ -3613,7 +3548,7 @@ ${choiceHint}
     if (!includeExamples) {
       const active = accountStatus?.signedIn && accountStatus.mode === 'opendesign'
         ? '默认渠道为 OpenDesign 订阅。' : '';
-      return active + '指定模型前用 ' + listTool + ' 核对 available: true 和价格。未指定时可省略 model，由 OpenDesign TV 按可用渠道和节点模式绑定。用户指定的模型或渠道不可用时先询问，禁止自行替换。';
+      return active + '指定模型前用 ' + listTool + ` 核对 available: true 和价格。未指定时可省略 model，由 ${BRAND.displayName} 按可用渠道和节点模式绑定。用户指定的模型或渠道不可用时先询问，禁止自行替换。`;
     }
 
     const usable = models.filter(isModelAvailable);
@@ -3625,19 +3560,19 @@ ${choiceHint}
     if (accountStatus?.signedIn && accountStatus.mode === 'opendesign') {
       return [
         `Active model channel: OpenDesign account (no AtlasCloud BYOK API key configured).`,
-        `Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`opendesign:*\` with \`providerId: "opendesign-account"\`) or omit \`model\` so OpenDesign TV auto-binds the active OpenDesign model for each node's modality and mode. Do NOT hardcode unconfigured AtlasCloud model IDs.`,
+        `Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`opendesign:*\` with \`providerId: "opendesign-account"\`) or omit \`model\` so ${BRAND.displayName} auto-binds the active OpenDesign model for each node's modality and mode. Do NOT hardcode unconfigured AtlasCloud model IDs.`,
         `Currently available OpenDesign models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
       ].join(' ');
     }
 
     if (usable.length > 0) {
       return [
-        `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so OpenDesign TV auto-selects from the active configured provider).`,
+        `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so ${BRAND.displayName} auto-selects from the active configured provider).`,
         `Currently available models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
       ].join(' ');
     }
 
-    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so OpenDesign TV selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
+    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so ${BRAND.displayName} selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
   }
 
   private async runNativeTurn(
@@ -4051,9 +3986,11 @@ ${choiceHint}
     localImagePaths: string[] = [],
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
-    const bin = await resolveDiscoveredAgentBinary(canonicalAgentId);
+    const bin = await resolveDiscoveredAgentBinary(canonicalAgentId, this.autoDetect);
+    const selectedAgent = async () => (await discoverLocalAgents(this.autoDetect() ? {} : { only: canonicalAgentId }))
+      .find(agent => agent.id === canonicalAgentId);
     if (!bin) {
-      throw new Error(`未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 OpenDesign TV 原生智能体。`);
+      throw new Error(`未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 ${BRAND.displayName} 原生智能体。`);
     }
     const agentDef = getBuiltinAgentDef(canonicalAgentId);
     const modelId = session.modelId && session.modelId !== 'default' ? session.modelId : undefined;
@@ -4109,7 +4046,7 @@ ${choiceHint}
     // Hermes' one-shot interface works without an ACP server. DSH reads the
     // selected model from a Cordis patch, not the prompt's context header.
     if (canonicalAgentId === 'hermes' || canonicalAgentId === 'dsh') {
-      const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
+      const agentInfo = await selectedAgent();
       if (switchedModel) {
         await callbacks.onModelResolved?.(switchedModel);
       } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
@@ -4317,8 +4254,7 @@ ${choiceHint}
       return;
     }
 
-    const localAgents = await discoverLocalAgents().catch(() => []);
-    const customInfo = localAgents.find((a) => a.id === canonicalAgentId);
+    const customInfo = await selectedAgent().catch(() => undefined);
     await runCliFallbackAdapter({
       agentDef,
       bin,
@@ -4930,7 +4866,7 @@ ${choiceHint}
       startedAt: turnStartedAt,
       updatedAt: turnStartedAt,
       phase: 'connecting',
-      label: session.agentId === NATIVE_AGENT_ID ? 'OpenDesign TV 智能体思考中' : `${session.agentId} 准备中`,
+      label: session.agentId === NATIVE_AGENT_ID ? `${BRAND.displayName} 智能体思考中` : `${session.agentId} 准备中`,
       plan: [],
     };
     session.updatedAt = new Date().toISOString();
@@ -4988,6 +4924,7 @@ ${choiceHint}
     const turn = { ...session, mode: context.guard.binding.mode };
     const { agentId, mode } = turn;
     let turnError: unknown;
+    let ttftMs: number | undefined;
     const native = agentId === NATIVE_AGENT_ID;
     const messageId = input.receiptId || 'msg-' + randomUUID();
     const sessionId = session.id;
@@ -5100,6 +5037,7 @@ ${choiceHint}
       },
       onMessageDelta: async (id, delta, phase) => {
         if (blocked()) return;
+        if (delta.trim() && !abortController.signal.aborted) ttftMs ??= Math.max(0, Date.now() - turnStartedAt);
         const existing = session.messages.find((m) => m.id === id);
         const rawText = `${rawMessageTexts.get(id) ?? existing?.content ?? ''}${delta}`;
         rawMessageTexts.set(id, rawText);
@@ -5358,13 +5296,14 @@ ${choiceHint}
         url.searchParams.set('turn', key);
         const instructions = [
           await this.buildCanvasSystemPrompt(turn.mode, 'mcp', false, context.adaptation),
-          'Use only the OpenDesign TV MCP server for this turn. Do not edit project files directly or bypass a rejected tool.',
+          `Use only the ${BRAND.displayName} MCP server for this turn. Do not edit project files directly or bypass a rejected tool.`,
           turn.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
-            : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenDesign TV MCP tools.',
+            : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : `Use the configured ${BRAND.displayName} MCP tools.`,
         ].join('\n');
         abortController.signal.throwIfAborted();
         this.activeTurns.set(key, context.guard);
-        const revoke = () => this.activeTurns.delete(key);
+        const unregister = registerTurn(url.href);
+        const revoke = () => { unregister(); this.activeTurns.delete(key); };
         abortController.signal.addEventListener('abort', revoke, { once: true });
         try {
           await this.runLocalCliTurn(turn, context.projectDir, context.turn, instructions, url.href,
@@ -5463,12 +5402,10 @@ ${choiceHint}
       try {
         const cancelled = abortController.signal.aborted || session.state === 'cancelled';
         const activeEntry = this.activeRuns.get(runKey(projectId, sessionId));
-        const outcome: 'success' | 'failure' | 'cancelled' = cancelled
-          ? 'cancelled'
-          : (session.state === 'idle' || session.state === 'waiting')
-            ? 'success'
-            : 'failure';
+        const completed = session.state === 'idle' || session.state === 'waiting';
+        const outcome = cancelled ? 'cancelled' : completed ? 'success' : 'failure';
         const parsedModel = parseAgentModelTracking(lastAssistantMessage?.modelId ?? turn.modelId);
+        const provider = (native && session.textTarget?.providerId) || parsedModel.modelProvider;
         const toolFailureCount = turnToolCalls.filter((item) => item.status === 'error').length;
         const isWorkModified =
           turnChangedFilesMap.size > 0 ||
@@ -5477,11 +5414,12 @@ ${choiceHint}
           workId: projectId,
           chatId: sessionId,
           turnId: lastAssistantMessage?.id ?? messageId,
+          executionTurnId: messageId,
           agentId: agentId === NATIVE_AGENT_ID ? agentId : getBuiltinAgentDef(agentId)?.id ?? 'custom',
           mode: mode === 'plan' || mode === 'canvas-only' ? mode : 'auto',
           modelId: parsedModel.modelId,
-          modelProvider: parsedModel.modelProvider,
-          billingRoute: parsedModel.billingRoute,
+          modelProvider: provider,
+          billingRoute: provider ? resolveTrackingBillingRoute(provider) : undefined,
           toolCallCount: turnToolCalls.length,
           toolFailureCount,
           attachmentCount: input.attachments?.length ?? 0,
@@ -5489,7 +5427,7 @@ ${choiceHint}
           hadChoiceCard: Boolean(lastAssistantMessage?.choiceCard),
           hadApprovalCard: Boolean(activeEntry?.hadApproval),
           outcome,
-          durationMs: Date.now() - turnStartedAt,
+          durationMs: Date.now() - turnStartedAt, ttftMs,
           error: cancelled ? 'cancelled' : turnError,
         });
       } catch {

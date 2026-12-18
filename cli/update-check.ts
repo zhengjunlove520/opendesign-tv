@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { resolveOpenTvHome } from '../server/mcp/runtime-state.ts';
 import { discoverDesktopAppPath } from './open.ts';
 
 export const OFFICIAL_DESKTOP_FEED_BASE = 'https://releases.open-design.ai/opentv/desktop/stable';
-export const OFFICIAL_RELEASES_URL = 'https://github.com/nexu-io/opendesign-tv/releases/latest';
+export const OFFICIAL_RELEASES_URL = `https://github.com/${BRAND.repositorySlug}/releases/latest`;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 2_500;
 
@@ -38,11 +39,11 @@ export function getDesktopDownloadUrl(
 ): string {
   if (platform === 'darwin') {
     return arch === 'arm64'
-      ? `${OFFICIAL_DESKTOP_FEED_BASE}/latest/OpenDesign-TV-mac-arm64.dmg`
-      : `${OFFICIAL_DESKTOP_FEED_BASE}/latest/OpenDesign-TV-mac-x64.dmg`;
+      ? `${OFFICIAL_DESKTOP_FEED_BASE}/latest/${BRAND.artifactPrefix}-mac-arm64.dmg`
+      : `${OFFICIAL_DESKTOP_FEED_BASE}/latest/${BRAND.artifactPrefix}-mac-x64.dmg`;
   }
   if (platform === 'win32') {
-    return `${OFFICIAL_DESKTOP_FEED_BASE}/latest/OpenDesign-TV-win-x64-setup.exe`;
+    return `${OFFICIAL_DESKTOP_FEED_BASE}/latest/${BRAND.artifactPrefix}-win-x64-setup.exe`;
   }
   return OFFICIAL_RELEASES_URL;
 }
@@ -177,10 +178,10 @@ export async function checkClientUpdate(options: {
     let updateHint: string | undefined;
     if (updateAvailable && latestVersion) {
       updateHint = desktopInstalled
-        ? `New OpenDesign TV Desktop v${latestVersion} is available (current: v${currentVersion}). Update via OpenDesign TV → Check for Updates, or download: ${downloadUrl}`
-        : `OpenDesign TV Desktop v${latestVersion} is available. Download and install: ${downloadUrl}`;
+        ? `New ${BRAND.displayName} Desktop v${latestVersion} is available (current: v${currentVersion}). Update via ${BRAND.displayName} → Check for Updates, or download: ${downloadUrl}`
+        : `${BRAND.displayName} Desktop v${latestVersion} is available. Download and install: ${downloadUrl}`;
     } else if (!desktopInstalled) {
-      updateHint = `OpenDesign TV Desktop app was not detected locally. Download the latest client: ${downloadUrl}`;
+      updateHint = `${BRAND.displayName} Desktop app was not detected locally. Download the latest client: ${downloadUrl}`;
     }
     return {
       currentVersion,

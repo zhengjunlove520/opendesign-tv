@@ -127,7 +127,7 @@ test('merges shared pricing v6 campaign.topup.tiers, corouterModels micros, and 
   assert.equal(config.meta.sharedPricingSchemaVersion, 7);
   assert.equal(config.meta.modelsCatalogVersion, '1.1.0-models');
   assert.equal(config.meta.desktopPricingVersion, '1.0.0-desktop');
-  assert.ok(requestedOrigins.every((origin) => origin === 'https://r.powerformer.net'));
+  assert.ok(requestedOrigins.every((origin) => origin === 'https://prism.example.invalid'));
 });
 
 test('supports v5 shared pricing payloads cleanly and never falls back from prod to dev', async (t) => {

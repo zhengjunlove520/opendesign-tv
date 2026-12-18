@@ -1,6 +1,8 @@
 name: OpenTV CI
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
@@ -25,6 +27,9 @@ jobs:
     outputs:
       run_core: ${{ steps.scope.outputs.run_core }}
       run_readme: ${{ steps.scope.outputs.run_readme }}
+      run_guidance: ${{ steps.scope.outputs.run_guidance }}
+      run_release: ${{ steps.scope.outputs.run_release }}
+      run_supply_chain: ${{ steps.scope.outputs.run_supply_chain }}
       run_browser: ${{ steps.scope.outputs.run_browser }}
       run_heavy_3d: ${{ steps.scope.outputs.run_heavy_3d }}
       run_desktop: ${{ steps.scope.outputs.run_desktop }}
@@ -47,7 +52,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_BEFORE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
         run: |
           set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
@@ -59,22 +64,21 @@ jobs:
             if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && git rev-parse --verify --quiet HEAD^2 >/dev/null; then
               BASE_SHA=$(git rev-parse --verify HEAD^1)
             fi
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
+          elif [[ "$EVENT_NAME" == push || "$EVENT_NAME" == merge_group ]] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
             BASE_SHA="$PUSH_BEFORE_SHA"
           fi
 
           # Only skip work on a successful diff with an explicit false output.
-          if [[ -z "$BASE_SHA" ]] || ! changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD --); then
+          changed=$(mktemp "$RUNNER_TEMP/opentv-changes.XXXXXXXX")
+          if [[ -z "$BASE_SHA" ]] || ! git diff --no-renames --name-only -z "$BASE_SHA" HEAD -- > "$changed"; then
             echo "::warning::No usable diff. Running all checks."
-            printf '%s\n' run_core=true run_readme=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
+            printf '%s\n' run_core=true run_readme=false run_guidance=false run_release=false run_supply_chain=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
-          # Exercise harness changes on PRs to main, keeping ordinary PRs fast.
           run_harness=false
-          if [[ "$EVENT_NAME" == "pull_request" && "$PR_BASE_REF" == "main" ]] &&
-            grep -qE '^(\.harness/|\.oxlintrc\.json$|oxlint-suppressions\.json$)' <<< "$changed"; then
+          if [[ "$EVENT_NAME" != "pull_request" || "$PR_BASE_REF" == "main" ]]; then
             run_harness=true
           fi
           echo "run_harness=$run_harness" >> "$GITHUB_OUTPUT"
@@ -82,6 +86,9 @@ jobs:
           detect_scope() {
             run_core=false
             run_readme=false
+            run_guidance=false
+            run_release=false
+            run_supply_chain=false
             run_browser=false
             run_heavy_3d=false
             run_desktop=false
@@ -90,14 +97,34 @@ jobs:
             # Template index validation skips only Markdown/docs-only diffs.
             run_templates=false
 
-            while IFS= read -r file; do
+            for file in "$@"; do
               [ -z "$file" ] && continue
+              case "$file" in
+                desktop/README.md|docs/releasing-desktop.md|docs/release-notes/v0.1.1.md|.github/workflows/*.yml|.github/workflows/*.yaml)
+                  run_release=true
+                  ;;
+              esac
               case "$file" in
                 README.md|README.zh-CN.md|README.ja.md|README.ko.md|install.md)
                   run_readme=true
                   ;;
+              esac
+              case "$file" in
+                AGENTS.md|*/AGENTS.md|CLAUDE.md|*/CLAUDE.md|REVIEW.md)
+                  run_guidance=true
+                  ;;
+              esac
+              case "$file" in
+                # The desktop ships skill instructions and references as Markdown.
+                skills/*)
+                  run_core=true
+                  run_desktop=true
+                  run_templates=true
+                  ;;
                 *.md|docs/*) continue ;;
                 .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/cache-maintenance.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
+                  # These skip the full suite but tests/supply-chain.test.ts guards them.
+                  run_supply_chain=true
                   run_templates=true
                   ;;
                 *)
@@ -107,7 +134,7 @@ jobs:
               esac
 
               case "$file" in
-                web/*|shared/*|packages/opentv/*|server/index.ts|server/providers/*|server/projects/*|server/tracking/*|server/agents/*|server/workflows/*|package.json|package-lock.json|tsconfig*.json|scripts/test-*.mjs|.github/workflows/ci.yml|.github/actions/setup-test-browser/*)
+                desktop/visual/*|desktop/package*.json|web/*|shared/*|packages/opentv/*|server/index.ts|server/providers/*|server/projects/*|server/tracking/*|server/agents/*|server/workflows/*|package.json|package-lock.json|tsconfig*.json|scripts/test-*.mjs|.github/workflows/ci.yml|.github/actions/setup-test-browser/*)
                   run_browser=true
                   ;;
                 tests/*)
@@ -125,7 +152,7 @@ jobs:
               esac
 
               case "$file" in
-                desktop/*|shared/*|server/*|mcp/*|web/*|package.json|package-lock.json|.github/workflows/ci.yml)
+                desktop/*|shared/*|server/*|mcp/*|cli/*|web/*|LICENSE|NOTICE|scripts/local-h3/*|examples/short-drama-neon-rain/*|examples/comic-drama-cyber-changan/*|package.json|package-lock.json|.github/workflows/ci.yml)
                   run_desktop=true
                   ;;
               esac
@@ -141,7 +168,7 @@ jobs:
                   run_ui_lint=true
                   ;;
               esac
-            done <<< "$1"
+            done
           }
 
           # Guard README-only PRs with the fast README checks instead of full FFmpeg/Chrome/product builds.
@@ -151,7 +178,9 @@ jobs:
             [[ "$run_readme" == true ]]
           done
 
-          detect_scope "$changed"
+          paths=()
+          while IFS= read -r -d '' file; do paths+=("$file"); done < "$changed"
+          detect_scope "${paths[@]-}"
           # Pushes to main always validate templates, full browser/3D suites, and the mounted product bundle.
           if [ "$EVENT_NAME" != "pull_request" ]; then
             run_templates=true
@@ -161,8 +190,8 @@ jobs:
               run_product=true
             fi
           fi
-          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
-          echo "Scope: run_core=$run_core run_readme=$run_readme run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
+          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_guidance=$run_guidance" "run_release=$run_release" "run_supply_chain=$run_supply_chain" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_readme=$run_readme run_guidance=$run_guidance run_release=$run_release run_supply_chain=$run_supply_chain run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
 
   core:
     name: Core, desktop and product
@@ -187,7 +216,7 @@ jobs:
       # reuse main's cache without saturating the 10 GiB repository cache quota.
       - name: Restore npm cache
         id: npm_cache
-        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_guidance == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_supply_chain == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -246,6 +275,28 @@ jobs:
             --no-banner \
             --verbose
 
+      # Static workflow checks only; shellcheck and pyflakes stay off so the
+      # result does not depend on whichever versions the runner image ships.
+      - name: Lint GitHub workflows
+        id: actionlint
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          ACTIONLINT_VERSION: '1.7.12'
+          ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$install_dir"
+          archive="$install_dir/actionlint.tar.gz"
+          curl -sSfL --retry 3 \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            -o "$archive"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$install_dir" actionlint
+          "$install_dir/actionlint" -color -shellcheck= -pyflakes=
+
       # Storage must inspect even documentation blobs and deleted history, so it
       # is never gated by the changed scope. It only needs Node built-ins.
       - name: Repository storage guardrails
@@ -253,14 +304,30 @@ jobs:
         continue-on-error: true
         if: ${{ !cancelled() }}
         env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: npm run storage:check
 
       - id: install
-        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
-        # Advisory-only install (docs-only PR into main, for harness) must not fail the job.
-        continue-on-error: ${{ needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'false' && needs.scope.outputs.run_templates == 'false' }}
-        run: npm ci --include=optional --no-audit --no-fund
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_guidance == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_supply_chain == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+
+      - name: Harness unavailable
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
+        run: |
+          message="Harness unverified. Dependency installation failed before od-harness could run."
+          echo "::error::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY" || true
+          exit 2
+
+      # Check the clean merge before builds or tests can write files. Its first
+      # parent is the target actually merged, even on a rerun with a stale event SHA.
+      - name: Check harness on changed files
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
+        env:
+          # The scope fallback HEAD~1 can silently omit earlier commits in a push.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/check-harness.sh "$BASE"
 
       - name: Validate OpenTV templates index
         id: templates
@@ -330,11 +397,20 @@ jobs:
           echo "Using $ffmpeg_path and $ffprobe_path for media fixtures"
           echo "FFMPEG_PATH=$ffmpeg_path" >> "$GITHUB_ENV"
           echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
+      - name: Check desktop release consistency
+        if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_release == 'true'
+        run: node --experimental-strip-types --test tests/release-consistency.test.ts tests/brand-consistency.test.ts tests/release-sync.test.ts
+      - name: Check supply-chain guards
+        if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_supply_chain == 'true'
+        run: node --experimental-strip-types --test tests/supply-chain.test.ts
       - name: Run README checks
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'true'
         run: |
-          node --experimental-strip-types --test tests/readme.test.ts
+          node --experimental-strip-types --test tests/readme.test.ts tests/brand-consistency.test.ts
           node --experimental-strip-types --test --test-name-pattern "enforces canonical GitHub referral UTM params" tests/tracert-tracking.test.ts
+      - name: Check agent guides
+        if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_guidance == 'true'
+        run: node --experimental-strip-types --test tests/repo-guidance.test.ts
 
       - name: Run offline Node tests
         if: needs.scope.outputs.run_core != 'false'
@@ -347,7 +423,7 @@ jobs:
       - name: Desktop checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.run_desktop != 'false' }}
         run: |
-          npm --prefix desktop ci --no-audit --no-fund
+          npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
@@ -355,10 +431,59 @@ jobs:
           if [ ! -s web/dist/index.html ]; then npm run build; fi
           (cd desktop && node scripts/build.mjs && node scripts/smoke-main.mjs && node --experimental-strip-types scripts/check-budgets.mjs)
 
+      - name: Start the packaged Linux desktop
+        if: github.event_name == 'pull_request' && needs.scope.outputs.run_desktop != 'false'
+        timeout-minutes: 8
+        working-directory: desktop
+        env:
+          OPENTV_E2E_REPORTS: ${{ runner.temp }}/test-results/desktop
+          OPENTV_E2E_NO_SANDBOX: '1'
+        run: |
+          # Reuse the build and fixture tools above. This disposable directory
+          # never ships and requires neither release cache credentials nor signing.
+          mkdir -p .media
+          install -m 755 "$FFMPEG_PATH" .media/ffmpeg
+          install -m 755 "$FFPROBE_PATH" .media/ffprobe
+          echo linux-x64 > .media/platform
+          ./node_modules/.bin/electron-builder --dir --publish never
+          # Keep module resolution outside the checkout, including on restart.
+          app=$(mktemp -d "$RUNNER_TEMP/OpenDesign TV.XXXXXXXX")
+          mv release/linux-unpacked "$app/desktop"
+          OPENTV_E2E_EXE="$app/desktop/opentv" npm run test:e2e -- packaged.spec.mjs
+
+      # The uninstrumented suites above remain authoritative, including their timeouts.
+      - name: Report server and desktop unit coverage
+        if: needs.scope.outputs.run_desktop != 'false'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          node --experimental-strip-types --test --experimental-test-coverage \
+            --test-coverage-include='server/**/*.ts' --test-coverage-include='desktop/src/**/*.ts' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/coverage.info" \
+            tests/unit.test.ts tests/http-shutdown.test.ts desktop/scripts/{updates,startup}.test.mjs
+          awk -F: '
+            BEGIN { print "### Unit coverage (loaded files)\n\n| Source | Lines | Branches | Functions |\n|---|---:|---:|---:|" }
+            /^SF:/ { split($2, path, "/"); group = path[1]; groups[group] = 1 }
+            /^(LF|LH|BRF|BRH|FNF|FNH):/ { counts[group,$1] += $2 }
+            function percent(hit, total) { return total ? sprintf("%.2f%%", 100 * hit / total) : "n/a" }
+            END {
+              for (g in groups) printf "| %s | %s | %s | %s |\n", g, percent(counts[g,"LH"], counts[g,"LF"]), percent(counts[g,"BRH"], counts[g,"BRF"]), percent(counts[g,"FNH"], counts[g,"FNF"])
+            }' "$RUNNER_TEMP/coverage.info" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload LCOV report
+        if: needs.scope.outputs.run_desktop != 'false'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coverage.info
+          retention-days: 14
+          if-no-files-found: warn
+
       - name: Build and check the OpenDesign product
         if: needs.scope.outputs.run_product != 'false'
         run: |
-          npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
+          npm --prefix packages/opentv ci --include=optional --ignore-scripts --no-audit --no-fund
           npm --prefix packages/opentv run build
           npm --prefix packages/opentv test
           npm --prefix packages/opentv run check
@@ -370,54 +495,12 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
 
-      # ---- Advisory (never fails the job) ----
-      - name: Harness unavailable
-        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
-        run: |
-          echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
-          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
-
-      # Advisory only: never fails the job.
-      - name: Harness advice (advisory)
-        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
+      - name: Report offline test history
+        if: ${{ !cancelled() && needs.scope.outputs.run_core != 'false' }}
         continue-on-error: true
-        timeout-minutes: 10
-        env:
-          BASE: ${{ needs.scope.outputs.base_ref }}
-        run: |
-          report="$RUNNER_TEMP/harness-advice.json"
-          status=0
-          node_modules/.bin/od-harness verify --ci --base "$BASE" --format json > "$report" 2> "$report.stderr" || status=$?
-
-          # Keep both output streams inert, even if the last line lacks a newline.
-          token=$(cat /proc/sys/kernel/random/uuid)
-          echo "::stop-commands::$token"
-          cat "$report" "$report.stderr" || true
-          printf '\n::%s::\n' "$token"
-
-          if (( status != 0 )); then
-            echo "::warning::Harness verification returned a nonzero exit code. See the log for details."
-            if summary="$(jq -er '
-              def nonempty: strings | select(length > 0);
-              def cell: gsub("[|`\r\n]"; " ") | "`\(.)`";
-              .diagnostics | select(length > 0)
-              | map({
-                  rule: ((.rule | nonempty) // (.kind | nonempty) // "unknown"),
-                  file: ((.file | nonempty) // "(repository)")
-                })
-              | (group_by(.rule, .file) | sort_by(-length)) as $groups
-              | "### Harness advice (\(length) findings)\n",
-                "| Rule | File | Count |", "| --- | --- | ---: |",
-                ($groups[:30][] | "| \(.[0].rule | cell) | \(.[0].file | cell) | \(length) |"),
-                (if ($groups | length) > 30 then "\nShowing the 30 largest groups. See the log for all findings." else empty end)
-            ' "$report")"; then
-              printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY" || true
-            else
-              echo "Harness report unavailable. See the log for details." >> "$GITHUB_STEP_SUMMARY" || true
-            fi
-          fi
-          exit 0
-
+        uses: ./.github/actions/offline-history
+        with:
+          suite: core
       - name: Upload core test log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -433,11 +516,12 @@ jobs:
           GITLEAKS_INSTALL: ${{ steps.gitleaks_install.outcome }}
           SCAN_TREE: ${{ steps.scan_tree.outcome }}
           SCAN_RANGE: ${{ steps.scan_range.outcome }}
+          ACTIONLINT: ${{ steps.actionlint.outcome }}
           STORAGE: ${{ steps.storage.outcome }}
           TEMPLATES: ${{ steps.templates.outcome }}
         run: |
           failed=0
-          for gate in GITLEAKS_INSTALL SCAN_TREE SCAN_RANGE STORAGE TEMPLATES; do
+          for gate in GITLEAKS_INSTALL SCAN_TREE SCAN_RANGE ACTIONLINT STORAGE TEMPLATES; do
             if [ "${!gate}" = "failure" ]; then
               echo "::error::Gate failed: $gate. See that step's log above."
               failed=1
@@ -465,7 +549,7 @@ jobs:
           path: ~/.npm
           key: *npm-cache-key
           restore-keys: npm-linux-v1-
-      - run: npm ci --include=optional --no-audit --no-fund
+      - run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
       - name: Build web app
         run: |
           npm run build
@@ -480,6 +564,39 @@ jobs:
           OPENTV_SKIP_HEAVY_3D_TESTS: ${{ needs.scope.outputs.run_heavy_3d == 'false' && '1' || '' }}
           OPENTV_BROWSER_CONCURRENCY: '2'
         run: npm run test:offline -- --browser-only --shard=${{ matrix.shard }}/2
+      - name: Report offline test history
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/offline-history
+        with:
+          suite: browser-${{ matrix.shard }}
+      # Keep the visual suite off the shard running the long 3D recording test.
+      - name: Install visual test dependencies
+        if: matrix.shard == 2
+        id: visual_deps
+        working-directory: desktop
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          version=$(node -p "require('playwright-core/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # setup-test-browser caches full Chromium without its headless shell.
+      - name: Cache Chromium headless shell
+        if: matrix.shard == 2
+        id: visual_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-browsers
+          key: chromium-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.visual_deps.outputs.version }}
+      - name: Compare renderer screenshots with Linux baselines
+        if: matrix.shard == 2
+        working-directory: desktop
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/visual-browsers
+        run: |
+          if [[ "${{ steps.visual_cache.outputs.cache-hit }}" != "true" ]]; then
+            node_modules/.bin/playwright install --only-shell chromium
+          fi
+          node_modules/.bin/playwright test -c visual/playwright.config.mjs --output="$RUNNER_TEMP/test-results/visual"
       - name: Upload browser diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -491,6 +608,8 @@ jobs:
 
   checks:
     name: OpenTV checks
+    permissions:
+      actions: read
     needs: [scope, core, browser]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -509,3 +628,18 @@ jobs:
           else
             [[ "$BROWSER" == skipped ]]
           fi
+      - name: Show recent CI durations
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=completed&event=$GITHUB_EVENT_NAME&per_page=50" |
+            jq -r '
+              "### Recent CI duration (same trigger, newest first)",
+              "", "| Run | Result | Elapsed seconds |", "|---|---|---:|",
+              ([.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][:14][] |
+                ((.updated_at | fromdateiso8601) - (.run_started_at | fromdateiso8601)) as $elapsed |
+                "| [#\(.run_number)](\(.html_url)) | \(.conclusion) | \($elapsed) |")
+            ' >> "$GITHUB_STEP_SUMMARY"

@@ -161,13 +161,17 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           ? '开源本地版'
           : 'Local Studio';
 
+  const showCloudBalance = standalone && accountStatus?.signedIn;
   const handleRefreshAll = async () => {
     setCloudBusy(true);
-    await Promise.all([
-      refreshUsageAnalytics(),
-      accountStatus?.signedIn ? refreshAccount(true) : Promise.resolve(null),
-    ]);
-    setCloudBusy(false);
+    try {
+      await Promise.all([
+        refreshUsageAnalytics(),
+        accountStatus?.signedIn ? refreshAccount(true) : Promise.resolve(null),
+      ]);
+    } finally {
+      setCloudBusy(false);
+    }
   };
 
   return (
@@ -195,17 +199,19 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                 <span>{t.app.memberCenter}</span>
               </Button>
             )}
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              loading={cloudBusy}
-              data-testid="usage-refresh-btn"
-              icon={cloudBusy ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
-              onClick={() => void handleRefreshAll()}
-            >
-              <span>{t.app.refresh}</span>
-            </Button>
+            {!showCloudBalance && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={cloudBusy}
+                data-testid="usage-refresh-btn"
+                icon={cloudBusy ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
+                onClick={() => void handleRefreshAll()}
+              >
+                <span>{t.app.refresh}</span>
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -216,79 +222,54 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           <HostedBillingSummary balanceTestId="usage-cloud-balance" />
         </section>
       )}
-      {standalone && accountStatus?.signedIn && (
+      {showCloudBalance && (
         <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
-          <div
-            className="otv-section-head"
-            style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
-              <h2 className="otv-section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+          <div className="otv-section-head otv-usage-cloud-head">
+            <div className="otv-usage-cloud-title">
+              <h2 className="otv-section-title">
                 <RiWallet3Line size={14} aria-hidden="true" />
                 <span>{isZh ? 'OpenDesign 云端工作区与余额' : 'OpenDesign Cloud Workspace & Balance'}</span>
               </h2>
-              <span
-                className={scope.isTeam ? 'otv-badge otv-badge-accent' : 'otv-badge'}
-                data-testid="usage-workspace-badge"
-              >
+              <span className="otv-badge" data-testid="usage-workspace-badge" title={scope.displayName}>
                 <RiBuilding2Line size={11} aria-hidden="true" />
-                <span>
-                  {scope.isTeam
-                    ? isZh
-                      ? `团队 · ${scope.displayName}`
-                      : `Team · ${scope.displayName}`
-                    : scope.kindLabel}
-                </span>
+                <span>{scope.kindLabel}</span>
               </span>
               {planLabel && <span className="otv-badge">{planLabel}</span>}
             </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
-              {workspaces.length > 0 && (
-                <SelectDropdown
-                  size="md"
-                  placement="bottom-end"
-                  disabled={cloudBusy}
-                  style={{ minWidth: 190, maxWidth: 260 }}
-                  value={activeWorkspaceId}
-                  testId="usage-workspace-select"
-                  ariaLabel={isZh ? '切换计费工作区' : 'Switch billing workspace'}
-                  onValueChange={async (nextWorkspaceId) => {
-                    if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
-                    setCloudBusy(true);
-                    const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
-                    setCloudBusy(false);
-                    if (updated) {
-                      const nextScope = formatWorkspaceScope(updated, isZh);
-                      const balText = updated.billing
-                        ? ` (${formatUsd(updated.billing.balanceUsd)})`
-                        : '';
-                      pushToast(
-                        isZh
-                          ? `已切换至${nextScope.kindLabel}「${nextScope.displayName}」${balText}`
-                          : `Switched to ${nextScope.kindLabel}: ${nextScope.displayName}${balText}`,
-                        'success',
-                      );
-                    }
-                  }}
-                  options={workspaces.map((ws) => ({
-                    value: ws.workspaceId,
-                    label: formatWorkspaceOptionLabel(ws, isZh),
-                  }))}
-                />
-              )}
-              <Button
-                type="button"
-                variant="secondary"
-                size="md"
-                loading={cloudBusy}
-                data-testid="usage-refresh-cloud-btn"
-                icon={cloudBusy ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
-                onClick={() => void handleRefreshAll()}
-              >
-                <span>{isZh ? '刷新余额' : 'Refresh balance'}</span>
-              </Button>
-            </div>
+            {workspaces.length > 0 && (
+              <SelectDropdown
+                size="sm"
+                variant="outline"
+                placement="bottom-end"
+                disabled={cloudBusy}
+                className="otv-usage-workspace-select"
+                value={activeWorkspaceId}
+                testId="usage-workspace-select"
+                ariaLabel={isZh ? '切换计费工作区' : 'Switch billing workspace'}
+                onValueChange={async (nextWorkspaceId) => {
+                  if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
+                  setCloudBusy(true);
+                  const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
+                  setCloudBusy(false);
+                  if (updated) {
+                    const nextScope = formatWorkspaceScope(updated, isZh);
+                    const balText = updated.billing
+                      ? ` (${formatUsd(updated.billing.balanceUsd)})`
+                      : '';
+                    pushToast(
+                      isZh
+                        ? `已切换至${nextScope.kindLabel}「${nextScope.displayName}」${balText}`
+                        : `Switched to ${nextScope.kindLabel}: ${nextScope.displayName}${balText}`,
+                      'success',
+                    );
+                  }
+                }}
+                options={workspaces.map((ws) => ({
+                  value: ws.workspaceId,
+                  label: formatWorkspaceOptionLabel(ws, isZh),
+                }))}
+              />
+            )}
           </div>
 
           <div className="otv-kpi-strip">
@@ -302,8 +283,20 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     ? '云端可用余额（个人空间）'
                     : 'Cloud Balance (Personal)'}
               </span>
-              <div className="otv-kpi-value" data-testid="usage-cloud-balance">
-                {billing ? formatUsd(billing.balanceUsd) : '—'}
+              <div className="otv-usage-balance">
+                <span className="otv-kpi-value" data-testid="usage-cloud-balance" aria-live="polite">
+                  {billing ? formatUsd(billing.balanceUsd) : '—'}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  loading={cloudBusy}
+                  data-testid="usage-refresh-cloud-btn"
+                  aria-label={t.workspace.refreshBalance}
+                  icon={<RiRefreshLine size={16} aria-hidden="true" />}
+                  onClick={() => void handleRefreshAll()}
+                />
               </div>
               <span className="otv-kpi-sub">
                 {billing

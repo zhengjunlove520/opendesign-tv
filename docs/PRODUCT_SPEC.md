@@ -1,6 +1,6 @@
-# OpenDesign TV Product Specification
+# OpenTV Product Specification
 
-> **OpenDesign TV** is a local-first, Agent-native, open-source infinite-canvas studio for AI video, vertical short dramas (短剧), and motion comics (漫剧).
+> **OpenTV** is a local-first, Agent-native, open-source infinite-canvas studio for AI video, vertical short dramas (短剧), and motion comics (漫剧).
 
 ---
 
@@ -12,7 +12,7 @@
    - **Login Mode (OpenDesign Cloud)**: Automatic detection and login via `@powerformer/vela-cli`, fetching live OpenDesign media models when signed in.
    - **BYOK / Non-Login Mode**: First-class support for AtlasCloud (600+ live models across LLM, Image, Video, TTS, SFX, Music), Fal, WaveSpeed, and custom OpenAI-compatible endpoints.
 4. **Agent-Native & MCP-First**:
-   - **Built-in OpenDesign TV Agent** with native tool calling, streaming SSE output, and `@model` / `@node` / `@asset` / `@file` mention chips.
+   - **Built-in OpenTV Agent** with native tool calling, streaming SSE output, and `@model` / `@node` / `@asset` / `@file` mention chips.
    - **Local CLI Agent Bridge**: Discover and run `codex`, `agy` (Antigravity), `claude`, `opencode`, or custom CLI agents directly inside the project folder with MCP wired in.
    - **MCP tools** including [OpenDesign sign-in and status](MCP.md) exposed over both Stdio (`npm run mcp`) and Streamable HTTP (`/mcp`).
 5. **Infinite Canvas ↔ Storyboard Dual View**:
@@ -39,7 +39,7 @@
 └── agent/sessions/               # New and continued conversations
 ```
 
-Project downloads and MCP exports exclude Agent conversations from both directories. They retain the adaptation snapshot and editable remake storyboard when present. OpenDesign TV can still import conversations from older ZIPs. Opening a legacy conversation leaves the original file unchanged. When both copies exist, the runtime and explicit local backups prefer the current copy in `agent/sessions/`.
+Project downloads and MCP exports exclude Agent conversations from both directories. They retain the adaptation snapshot and editable remake storyboard when present. OpenTV can still import conversations from older ZIPs. Opening a legacy conversation leaves the original file unchanged. When both copies exist, the runtime and explicit local backups prefer the current copy in `agent/sessions/`.
 
 ---
 

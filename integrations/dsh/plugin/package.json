@@ -1,7 +1,7 @@
 {
   "name": "opentv-dsh",
   "version": "0.1.0",
-  "description": "DeepSeek Harness (DSH) Cordis plugin for OpenDesign TV — embedded AI Film, Short Drama & Motion Comic workspace plus opentv_* MCP tools",
+  "description": "DeepSeek Harness (DSH) Cordis plugin for OpenTV — embedded AI Film, Short Drama & Motion Comic workspace plus opentv_* MCP tools",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./lib/index.js",

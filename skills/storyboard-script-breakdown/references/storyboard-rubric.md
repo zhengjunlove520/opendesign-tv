@@ -2,7 +2,7 @@
 
 ## Runtime Math Verification Checklist
 
-1. **Per-Shot Cap**: Keep individual AI video shots between `3s` and `6s` (standard OpenDesign TV I2V default is `5s`). Split longer beats into two cuts or plan an `alibaba/happywan/video-extend` node.
+1. **Per-Shot Cap**: Keep individual AI video shots between `3s` and `6s` (standard OpenTV I2V default is `5s`). Split longer beats into two cuts or plan an `alibaba/happywan/video-extend` node.
 2. **Double Sum Check**:
    - Sum each act's primary shots (`Act 1 + Act 2 + ...`).
    - Exclude A/B model comparison sibling branches from the final cut runtime total.

@@ -73,7 +73,10 @@ async function main() {
   run('./node_modules/.bin/tsc', ['-p', 'desktop/tsconfig.json', '--noEmit'], 'TypeScript typecheck (desktop)');
   run('npm', ['run', 'lint:ui'], 'Open Design UI compliance lint (diff-only)');
   run('npm', ['run', 'build'], 'Production web build');
-  run('npm', ['test'], 'Test suite (unit, provider-live, mcp-agent, reference-scenarios, e2e-dramas)');
+  run('npm', ['test'], 'Root and agent tests including live provider and reference scenarios');
+  run('npm', ['--prefix', 'desktop', 'run', 'test:updates'], 'Desktop update tests');
+  run('npm', ['--prefix', 'desktop', 'run', 'test:tools'], 'Desktop packaging and lifecycle tests');
+  run(process.execPath, ['--experimental-strip-types', '--test', 'desktop/scripts/startup.test.mjs'], 'Desktop startup tests');
   run('npm', ['run', 'test:e2e'], 'Headless Chrome E2E UI verification');
 
   const files = getNonIgnoredFiles();

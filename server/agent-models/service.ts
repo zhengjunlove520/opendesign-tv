@@ -58,10 +58,14 @@ export function createAgentService({
     };
   }
 
-  async function statuses(list = adapters) {
+  async function statuses(list = adapters, onlyManaged = false) {
     try {
       const { agents, invalid } = await locked(home, async (tx, agents) => ({ agents, invalid: tx.invalid }), 'status');
-      return Promise.all(list.map(a => statusFor(a, agents,
+      const target = onlyManaged
+        ? list.filter((a) => Boolean(agents[a.id]) || Object.hasOwn(invalid, a.id))
+        : list;
+      if (target.length === 0) return [];
+      return Promise.all(target.map(a => statusFor(a, agents,
         Object.hasOwn(invalid, a.id) ? new SwitchError('invalid_state').message : undefined)));
     } catch (error) {
       const issue = error instanceof SwitchError ? error.message : 'Could not read agent configuration state.';
@@ -89,7 +93,7 @@ export function createAgentService({
     },
     async status(): Promise<AgentModelsStatus> {
       const account = await link.profile();
-      return { enabled, signedIn: !!account, keyReady: !!account?.runtimeKey, agents: await statuses() };
+      return { enabled, signedIn: !!account, keyReady: !!account?.runtimeKey, agents: await statuses(adapters, !enabled) };
     },
     async models(agent: AgentId) {
       find(agent);

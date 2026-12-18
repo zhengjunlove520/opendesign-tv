@@ -75,6 +75,7 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
     { name: 'signed-in-light-desktop', signedIn: true, theme: 'light', viewport: { width: 1440, height: 900 } },
     { name: 'signed-out-dark-desktop', signedIn: false, theme: 'dark', viewport: { width: 1440, height: 900 } },
     { name: 'signed-out-light-desktop', signedIn: false, theme: 'light', viewport: { width: 1440, height: 900 } },
+    { name: 'signed-in-narrow-sidebar', signedIn: true, theme: 'dark', viewport: { width: 1007, height: 706 } },
     { name: 'signed-in-dark-compact', signedIn: true, theme: 'dark', viewport: { width: 680, height: 800 } },
   ];
 
@@ -95,7 +96,7 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
       return req.continue();
     });
 
-    await page.goto(`${url}?theme=${scenario.theme}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${url}?theme=${scenario.theme}&lang=en`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="sidebar-user-btn"]', { visible: true });
     if (scenario.signedIn) {
       await page.waitForFunction(() =>
@@ -151,6 +152,8 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
         singleInteractiveIsUserBtn: interactiveInCard.length === 1 && interactiveInCard[0] === btn,
         nestedInteractiveCount: nestedInteractiveInBtn.length,
         usageTag: usage.tagName,
+        usageFitsOneLine: usageRect.height <= parseFloat(getComputedStyle(usage).lineHeight) + 1
+          && usage.scrollWidth <= usage.clientWidth + 1,
         usageInsideBtn: btn.contains(usage),
         usageWithinBtnBounds:
           usageRect.left >= btnRect.left - 0.5 &&
@@ -183,6 +186,7 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
     assert.equal(audit.nestedInteractiveCount, 0, `${scenario.name}: button must have 0 nested interactive descendants`);
     assert.equal(audit.usageTag, 'SPAN', `${scenario.name}: account-usage must be a non-interactive SPAN`);
     assert.equal(audit.usageInsideBtn, true, `${scenario.name}: account-usage must live inside sidebar-user-btn`);
+    assert.equal(audit.usageFitsOneLine, true, `${scenario.name}: keep the balance on one line without clipping its amount`);
     assert.equal(audit.usageWithinBtnBounds, true, `${scenario.name}: account-usage must not overflow button bounds`);
     assert.equal(audit.nameAlignedWithUsage, true, `${scenario.name}: name and usage must share column alignment`);
     assert.equal(audit.identityAboveUsage, true, `${scenario.name}: name/plan row must stay above usage row`);
@@ -199,6 +203,26 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
       },
       `${scenario.name}: all hit points must target sidebar-user-btn`,
     );
+
+    if (scenario.signedIn) {
+      const label = '[data-testid="account-usage"] > span';
+      const tip = '.otv-icon-tooltip:popover-open';
+      await page.evaluate(() => document.fonts.ready);
+      const clipped = await page.$eval(label, el => el.scrollWidth > el.clientWidth);
+      assert.equal(clipped, scenario.viewport.width <= 1024, scenario.name);
+      if (clipped) {
+        await page.hover(label);
+        await page.waitForSelector(tip, { visible: true, timeout: 3000 });
+        assert.equal(await page.$eval(tip, el => el.textContent), 'Cloud Balance $386.4114');
+        await page.keyboard.press('Escape');
+        assert.equal(await page.$(tip), null);
+      }
+      await page.focus('[data-testid="nav-pricing"]');
+      await page.keyboard.press('Tab');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(!!(await page.$(tip)), clipped, scenario.name);
+      await page.keyboard.press('Escape');
+    }
 
     // 2. Real mouse clicks on card center, balance text, and avatar all toggle the account popover without navigating
     for (const key of ['cardCenter', 'usageCenter', 'lowerCenter', 'avatarCenter'] as const) {
@@ -218,13 +242,18 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
     await page.focus('[data-testid="sidebar-user-btn"]');
     await page.keyboard.press('Enter');
     await page.waitForSelector('.otv-user-popover', { visible: true });
+    if (scenario.signedIn) {
+      assert.equal(await page.$eval('[data-testid="account-cloud-balance"]', el => el.textContent), '$386.4114');
+      assert.equal(await page.$eval('[data-testid="account-api-balance"]', el => el.textContent), '—');
+    } else {
+      assert.equal(await page.$('.otv-user-balances'), null);
+    }
     await page.keyboard.press('Escape');
     await page.waitForSelector('.otv-user-popover', { hidden: true });
 
-    // 4. Dedicated "Credits & Cost" nav entry still navigates to /usage
-    await page.click('[data-testid="nav-usage"]');
-    await page.waitForSelector('[data-testid="usage-view"]', { visible: true });
-    assert.equal(await page.evaluate(() => window.location.pathname), '/usage');
+    // The balance stays in the account trigger, without a separate Usage link.
+    assert.equal(await page.$('[data-testid="nav-usage"]'), null);
+    assert.equal(await page.$('.otv-sidebar-footer a[href="/usage"]'), null);
 
     await page.close();
   }

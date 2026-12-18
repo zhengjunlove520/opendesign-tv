@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import { stubAgentReply } from './agents/loopback.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -11,7 +12,8 @@ import { ProviderService } from '../server/providers/store.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 
-const future = /该项目由更新版本的 OpenDesign TV 创建，请升级后打开.*newer version of OpenDesign TV/;
+const displayName = BRAND.displayName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const future = new RegExp(`该项目由更新版本的 ${displayName} 创建，请升级后打开.*newer version of ${displayName}`);
 const corrupt = /已损坏.*positive integer/;
 
 async function fixture(t: TestContext) {

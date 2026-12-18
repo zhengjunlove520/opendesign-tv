@@ -1,6 +1,6 @@
 # Last Ferry · 末班渡轮
 
-[Download project / 下载项目包](last-ferry.opentv.zip?raw=1) · [OpenDesign TV setup](../../README.md#quick-start) · [中文安装指南](../../README.zh-CN.md#quick-start)
+[Download project / 下载项目包](last-ferry.opentv.zip?raw=1) · [OpenTV setup](../../README.md#quick-start) · [中文安装指南](../../README.zh-CN.md#quick-start)
 
 A woman is alone on the deck. A cassette slides up to her boot. Who pressed play?
 

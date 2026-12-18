@@ -1,12 +1,11 @@
-import { use, useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { ConfirmDialogStyles } from './ConfirmDialogStyles';
+import { use, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { Dialog } from '@base-ui/react/dialog';
-import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button, type ButtonVariant } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import './confirm-dialog.css';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -20,6 +19,7 @@ export interface ConfirmDialogProps {
   closeLabel: string;
   confirmVariant?: ButtonVariant;
   loading?: boolean;
+  disablePointerDismissal?: boolean;
   testId?: string;
   popupAttrs?: Record<string, string | undefined>;
   finalFocusRef?: RefObject<HTMLElement | null>;
@@ -39,6 +39,7 @@ export function ConfirmDialog({
   closeLabel,
   confirmVariant = 'danger',
   loading = false,
+  disablePointerDismissal = false,
   testId = 'confirm-dialog',
   popupAttrs,
   finalFocusRef,
@@ -74,6 +75,9 @@ export function ConfirmDialog({
   useEffect(() => {
     if (!open || !loading) return;
     const guard = (e: KeyboardEvent) => {
+      // A pending action can open a second confirmation (e.g. discard a failed save).
+      const dialog = e.target instanceof Element && e.target.closest('[role="alertdialog"]');
+      if (dialog && dialog !== popupRef.current) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -91,31 +95,26 @@ export function ConfirmDialog({
     return () => window.removeEventListener('keydown', guard, true);
   }, [open, loading]);
 
-  // Stop non-Escape native keydown events from bubbling out of the document.body
-  // portal into window-level canvas shortcuts (Space pan, V/H tool, Cmd+Z, etc.).
-  useEffect(() => {
-    if (!open) return;
-    const popupEl = popupRef.current;
-    if (!popupEl) return;
-    const stopCanvasKeys = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (loading) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        return;
+  function handlePopupKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Escape' && !loading) return;
+    if (e.key === 'Tab') {
+      const first = e.currentTarget.querySelector<HTMLButtonElement>('.otv-modal-header button');
+      const last = e.currentTarget.querySelector<HTMLButtonElement>('.otv-modal-footer button:last-child');
+      if (e.shiftKey && e.target === first && last || !e.shiftKey && e.target === last && first) {
+        e.preventDefault();
+        (e.shiftKey ? last : first)?.focus();
       }
-      e.stopPropagation();
-    };
-    popupEl.addEventListener('keydown', stopCanvasKeys);
-    return () => popupEl.removeEventListener('keydown', stopCanvasKeys);
-  }, [open, loading]);
+    }
+    if (e.key === 'Escape') e.preventDefault();
+    // Keep canvas shortcuts behind the modal, including during the portal's first frame.
+    e.stopPropagation();
+  }
 
   return (
     <Dialog.Root
       open={open}
       modal={true}
-      disablePointerDismissal={loading}
+      disablePointerDismissal={loading || disablePointerDismissal}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !loading) {
           onCancel();
@@ -123,10 +122,12 @@ export function ConfirmDialog({
       }}
     >
       <Dialog.Portal container={use(PortalContainer)}>
+        <ConfirmDialogStyles />
         <Dialog.Backdrop className="otv-modal-backdrop otv-confirm-backdrop" />
         <Dialog.Viewport className="otv-confirm-viewport">
           <Dialog.Popup
             ref={popupRef}
+            onKeyDown={handlePopupKey}
             className="otv-modal otv-modal-sm otv-confirm-dialog"
             role="alertdialog"
             aria-modal="true"
@@ -136,14 +137,7 @@ export function ConfirmDialog({
             {...popupAttrs}
           >
             <div className="otv-modal-header">
-              <div className="otv-confirm-header-title">
-                <RiAlertLine
-                  size={16}
-                  className="otv-confirm-icon-danger"
-                  aria-hidden="true"
-                />
-                <Dialog.Title className="otv-modal-title">{title}</Dialog.Title>
-              </div>
+              <Dialog.Title className="otv-modal-title">{title}</Dialog.Title>
               <IconButton
                 type="button"
                 variant="ghost"

@@ -1,6 +1,8 @@
+import { BRAND } from '../../../shared/brand.ts';
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
+import { localStartupRead, waitForProxyOrAbort } from '../../../shared/desktop-startup.ts';
 import { abortJobRequests } from './job-poll.ts';
 
 interface ApiMount {
@@ -34,9 +36,9 @@ function needsLogin(account?: SessionAccount) {
 // Called by mount after connectShell(ctx.bridge), before rendering the product.
 // Unmount the React root and stop the store before calling the returned disposer.
 export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
-  if (mounted) throw new Error('OpenDesign TV API already mounted');
+  if (mounted) throw new Error(`${BRAND.displayName} API already mounted`);
   const prefix = productApiPrefix(manifest.name);
-  if (prefix !== hostedApiPrefix) throw new Error('Unexpected OpenDesign TV product name');
+  if (prefix !== hostedApiPrefix) throw new Error(`Unexpected ${BRAND.displayName} product name`);
   const host: HostedApi = {
     send: sdk.fetch ?? shellFetch, session: sdk.session,
     requests: new AbortController(), paused: needsLogin(account), streams: new Set(),
@@ -88,11 +90,30 @@ async function reportFailure(host: HostedApi, failure: AuthFailure): Promise<voi
   host.streams.forEach(listener => listener('reset'));
 }
 
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+const standaloneFetch = (url: string, init?: RequestInit) => fetch(url, init);
+let pendingProxy: Promise<void> | undefined;
+let waitForProxy = !mountedBuild && typeof document !== 'undefined' && document.documentElement?.dataset?.proxyPending !== undefined;
+
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const host = mounted;
   const url = apiUrl(path);
-  if (host === undefined) return fetch(url, init);
-  if (host === null) throw new DOMException('OpenDesign TV API unmounted', 'AbortError');
+  if (host === undefined) {
+    // Pending background reads could otherwise occupy every Chromium HTTP/1
+    // connection before the project, its JS chunks or the orb can load.
+    if (!mountedBuild && waitForProxy && (!init?.method || init.method === 'GET') &&
+        !localStartupRead(url.slice(standaloneApiPrefix.length).split('?')[0])) {
+      pendingProxy ??= standaloneFetch(apiUrl('/health?media=0&waitForProxy=1'), { cache: 'no-store' })
+        .then(response => response.body?.cancel())
+        .catch(() => { /* fail-open: the server still gates every remote operation */ })
+        .finally(() => { waitForProxy = false; });
+      await waitForProxyOrAbort(pendingProxy, init?.signal);
+      init?.signal?.throwIfAborted();
+    }
+    return standaloneFetch(url, init);
+  }
+  if (host === null) throw new DOMException(`${BRAND.displayName} API unmounted`, 'AbortError');
   const signal = init?.signal ? AbortSignal.any([host.requests.signal, init.signal]) : host.requests.signal;
   signal.throwIfAborted();
   const response = await host.send(url, {

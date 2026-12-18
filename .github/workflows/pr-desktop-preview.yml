@@ -10,12 +10,14 @@ on:
     workflows: [Desktop preview label]
     types: [completed]
   pull_request:
-    branches: [main]
+    # Stacked PRs also validate the contract. Only non-PR events can request a build.
     paths:
       - .github/workflows/desktop-preview-label.yml
       - .github/workflows/pr-desktop-preview.yml
       - .github/workflows/desktop-candidate.yml
       - .github/scripts/desktop-preview.ts
+      - shared/brand.json
+      - shared/brand.ts
   issue_comment:
     types: [created]
   schedule:
@@ -30,6 +32,13 @@ jobs:
   # No PR checkout, forwarded secrets, packaging or comment in this job.
   contract:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # Both callers must cover every declared job in the reusable workflow.
+    # Only manual stable releases can attest. Validation and previews run read-only.
+    permissions: &candidate_permissions
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/desktop-candidate.yml
     with:
       preview_sha: ${{ github.event.pull_request.head.sha }}
@@ -39,7 +48,7 @@ jobs:
 
   request:
     if: >-
-      github.repository == 'nexu-io/opendesign-tv' &&
+      github.repository_id == '1496612577' &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -54,12 +63,15 @@ jobs:
       platforms: ${{ steps.plan.outputs.platforms }}
       sha: ${{ steps.plan.outputs.sha }}
       id: ${{ steps.plan.outputs.id }}
+      artifact_prefix: ${{ steps.plan.outputs.artifact_prefix }}
     steps:
       # Only run control code from the base branch, including for issue_comment.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -67,6 +79,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
         run: node .github/scripts/desktop-preview.ts plan
 
   build:
@@ -76,12 +89,15 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.request.outputs.platforms) }}
+    permissions: *candidate_permissions
     uses: ./.github/workflows/desktop-candidate.yml
     with:
       preview_sha: ${{ needs.request.outputs.sha }}
       preview_id: ${{ needs.request.outputs.id }}
       test_platform: ${{ matrix.platform }}
     secrets:
+      OPENTV_TEST_ENDPOINTS: ${{ secrets.OPENTV_TEST_ENDPOINTS }}
+      APPLE_TEAM_ID: ${{ matrix.platform == 'mac-arm64' && secrets.APPLE_TEAM_ID || '' }}
       APPLE_SIGNING_CERTIFICATE_BASE64: ${{ matrix.platform == 'mac-arm64' && secrets.APPLE_SIGNING_CERTIFICATE_BASE64 || '' }}
       APPLE_SIGNING_CERTIFICATE_PASSWORD: ${{ matrix.platform == 'mac-arm64' && secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD || '' }}
       CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN }}
@@ -101,13 +117,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
       - env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
           PREVIEW_SHA: ${{ needs.request.outputs.sha }}
           PREVIEW_ID: ${{ needs.request.outputs.id }}
           PLATFORMS: ${{ needs.request.outputs.platforms }}
@@ -124,6 +143,7 @@ jobs:
           path: packages
       - name: Copy installers to the isolated test channel directory
         env:
+          ARTIFACT_PREFIX: ${{ needs.request.outputs.artifact_prefix }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
           ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
           ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
@@ -134,7 +154,8 @@ jobs:
           set -euo pipefail
           : "${ORIGIN:?}"
           shopt -s nullglob
-          files=(packages/*/OpenDesign-TV-*-mac-arm64.dmg packages/*/OpenDesign-TV-*-win-x64-setup.exe)
+          [[ "$ARTIFACT_PREFIX" =~ ^[A-Za-z0-9-]+$ ]]
+          files=(packages/*/"${ARTIFACT_PREFIX}"-*-mac-arm64.dmg packages/*/"${ARTIFACT_PREFIX}"-*-win-x64-setup.exe)
           [[ ${#files[@]} == 2 && ${files[0]} == *.dmg && ${files[1]} == *.exe ]]
           for file in "${files[@]}"; do
             [[ -s "$file" && "$(cat "$(dirname "$file")/candidate-api-env.txt")" == test ]]

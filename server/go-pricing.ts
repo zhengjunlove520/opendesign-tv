@@ -1,8 +1,7 @@
-import { Prism } from '@powerformer/prism-client';
+import { pricingClient } from './pricing-client.ts';
 import {
   parseCorouterModelsContent,
   PRISM_COROUTER_MODELS_RESOURCE_ID,
-  PRISM_DEFAULT_CHANNEL,
   resolvePricingPrismEnv,
   type GoPricingRow,
   type PricingPrismEnv,
@@ -13,7 +12,6 @@ export type { GoPricingRow };
 
 const CACHE_TTL_MS = 3_600_000;
 const ERROR_BACKOFF_MS = 60_000;
-const FETCH_TIMEOUT_MS = 8_000;
 
 export interface GoPricingSnapshot {
   rows: GoPricingRow[];
@@ -55,14 +53,7 @@ export async function goPricingWithMeta(options?: {
   const inflight = pendingRequests.get(cacheKey);
   if (inflight) return inflight;
 
-  const client = new Prism({
-    environment,
-    visibility: 'public',
-    channel: PRISM_DEFAULT_CHANNEL,
-    localeFetchOrder: ['direct', 'manifest', 'bundle'],
-    timeoutMs: FETCH_TIMEOUT_MS,
-    maxAttempts: 1,
-  });
+  const client = pricingClient(environment);
 
   const promise = (async (): Promise<GoPricingSnapshot> => {
     try {

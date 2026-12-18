@@ -39,10 +39,13 @@ on:
         required: false
       CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN:
         required: false
+      APPLE_TEAM_ID: { required: false }
+      OPENTV_TEST_ENDPOINTS: { required: false }
       # Used by manual dispatch only. Preview callers do not forward these.
       APPLE_APP_SPECIFIC_PASSWORD: { required: false }
       APPLE_ID: { required: false }
-      APPLE_TEAM_ID: { required: false }
+      FEISHU_DESKTOP_NOTIFY_WEBHOOK: { required: false }
+      FEISHU_DESKTOP_NOTIFY_SECRET: { required: false }
       CERTUM_EMAIL: { required: false }
       CERTUM_OTP: { required: false }
       CLOUDFLARE_R2_CI_CACHE_BUCKET: { required: false }
@@ -74,9 +77,9 @@ on:
         default: auto
         options: [auto, stable, test, none]
       mac_arm64_runner:
-        description: Apple silicon runner (opentv-macos-arm64 uses self-hosted Mac minis; select macos-15 or macos-26 for GitHub-hosted)
+        description: Apple silicon runner (only GitHub-hosted runners attest stable releases)
         type: choice
-        default: opentv-macos-arm64
+        default: macos-15
         options:
           - opentv-macos-arm64
           - blacksmith-6vcpu-macos-15
@@ -113,9 +116,18 @@ env:
 jobs:
   validate:
     permissions:
+      contents: read
       actions: read
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
+      # Public attestations are permanent. Limit them to publishable production builds.
+      attest: &stable_candidate >-
+        ${{ github.repository_id == '1496612577' && github.ref_type == 'tag' && steps.tag.outcome == 'success' &&
+            github.event_name == 'workflow_dispatch' && !inputs.preview_sha && !inputs.validate_only &&
+            inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
+            inputs.sign && inputs.notarize && inputs.include_mac_x64 &&
+            vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true' &&
+            (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') }}
       matrix: ${{ steps.plan.outputs.matrix }}
       update_channel: ${{ steps.channel.outputs.channel }}
       signing_ready: ${{ steps.signing.outputs.ready }}
@@ -144,6 +156,31 @@ jobs:
             *) echo "::error::Invalid API environment and update channel combination"; exit 1 ;;
           esac
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.ref_type == 'tag'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            docs/release-notes
+            shared
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: github.ref_type == 'tag'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify protected release tag before signing
+        id: tag
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_CHANNEL: ${{ steps.channel.outputs.channel }}
+          SIGNING_READY: ${{ steps.signing.outputs.ready }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
+          [[ "$SIGNING_READY" == true ]]
       - name: Check signing options and build matrix
         id: plan
         env:
@@ -195,22 +232,50 @@ jobs:
               if (process.env.INCLUDE_MAC_X64 === "true") include.push({ runner: "macos-15-intel", arch: "x64" });
               if (process.env.INCLUDE_LINUX === "true") include.push(platforms.linux);
             }
+            // The persistent Mac mini also runs tests, so it must never hold signing keys.
+            if (process.env.SIGN === "true" && include.some(entry => entry.host === "opentv-macos-arm64")) {
+              throw new Error("Signed builds cannot use the persistent Mac mini. Choose an ephemeral Apple silicon runner.");
+            }
             console.log(JSON.stringify({ include }));
           ')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
+      - name: Require stable release notes and a curated Feishu summary
+        id: changelog
+        if: *stable_candidate
+        run: |
+          node --input-type=module <<'JS'
+          import { announceBuild } from './scripts/release/build-start.ts';
+          await announceBuild(process.env.GITHUB_REF_NAME);
+          JS
+      - name: Announce stable packaging to Feishu
+        if: steps.changelog.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
+          SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}
+        run: |
+          node --input-type=module <<'JS'
+          import { announceBuild } from './scripts/release/build-start.ts';
+          await announceBuild(process.env.GITHUB_REF_NAME, { webhook: process.env.WEBHOOK, secret: process.env.SIGNING_SECRET });
+          JS
+
   package:
-    if: ${{ !inputs.validate_only }}
+    permissions:
+      contents: read
+    if: ${{ !inputs.validate_only && needs.validate.outputs.attest != 'true' }}
     name: package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
     needs: validate
-    environment: >-
+    # One environment per job: production signing waits for approval, test and preview signing do not.
+    environment: &package_environment >-
       ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
-          inputs.profile == 'release' && !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
-    concurrency:
+          inputs.profile == 'release' && inputs.sign && startsWith(matrix.runner, 'macos') && 'macos-signing' ||
+          inputs.profile == 'release' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+    concurrency: &package_concurrency
       group: ${{ matrix.certum && 'opentv-windows-signing' || format('desktop-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.runner) }}
       # Serialize Certum sessions without evicting other pending releases.
       queue: max
-    strategy:
+    strategy: &package_strategy
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
     runs-on: >-
@@ -220,10 +285,25 @@ jobs:
         (matrix.host || matrix.runner)
       }}
     timeout-minutes: 90
-    env:
+    env: &package_env
+      OPENTV_E2E_SHUFFLE: ${{ inputs.preview_id == 'nightly' }}
       OPENTV_API_ENV: ${{ inputs.api_env }}
       OPENTV_UPDATE_CHANNEL: ${{ inputs.profile == 'release' && inputs.sign && (matrix.certum || !startsWith(matrix.runner, 'windows')) && needs.validate.outputs.update_channel || 'none' }}
-    steps:
+    steps: &package_steps
+      - name: Verify the release runner before checkout and signing
+        id: attest_runner
+        if: needs.validate.outputs.attest == 'true'
+        shell: bash
+        env:
+          # Only GitHub-hosted runners, so attestations pass --deny-self-hosted-runners.
+          APPROVED: >-
+            ${{ runner.environment == 'github-hosted' &&
+                (!matrix.host || matrix.host == 'macos-15' || matrix.host == 'macos-26') }}
+        run: |
+          if [[ "$APPROVED" != true ]]; then
+            echo "::error::Unexpected runner for release signing and attestations."
+            exit 1
+          fi
       - name: Check Windows signing configuration
         if: runner.os == 'Windows'
         shell: pwsh
@@ -249,15 +329,50 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-          cache: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
+          cache: ${{ !inputs.preview_sha && matrix.host != 'opentv-macos-arm64' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
+      - name: Read desktop brand
+        id: brand
+        shell: bash
+        env:
+          PREVIEW_SHA: ${{ inputs.preview_sha }}
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'NODE'
+          import { existsSync, readFileSync } from 'node:fs';
+          // Only PR heads predating both brand files may use the old package metadata.
+          let displayName, prefix, bundle, helpers;
+          if (process.env.PREVIEW_SHA && !existsSync('shared/brand.ts') && !existsSync('shared/brand.json')) {
+            bundle = JSON.parse(readFileSync('desktop/package.json', 'utf8')).productName;
+            displayName = bundle;
+            prefix = bundle.replaceAll(' ', '-');
+            helpers = [...new Set([bundle + ' Helper', 'OpenTV Helper'])];
+          } else {
+            const { BRAND, CURRENT_MAC_HELPER, LEGACY_MAC_HELPERS } = await import('./shared/brand.ts');
+            displayName = BRAND.displayName;
+            prefix = BRAND.artifactPrefix;
+            bundle = BRAND.internal.macBundleBaseName;
+            helpers = [CURRENT_MAC_HELPER, ...LEGACY_MAC_HELPERS];
+          }
+          if (![displayName, prefix, bundle, ...helpers].every(value =>
+            typeof value === 'string' && value.trim() && !/[\r\n/\\]/.test(value)) ||
+            !/^[A-Za-z0-9-]+$/.test(prefix) || helpers.includes('HELPERS')) throw new Error('Invalid desktop brand');
+          console.log('brand_display_name=' + displayName);
+          console.log('artifact_prefix=' + prefix);
+          console.log('mac_app_name=' + bundle + '.app');
+          console.log('mac_helpers<<HELPERS');
+          for (const name of helpers) console.log(name);
+          console.log('HELPERS');
+          NODE
+      - name: Set build timestamp from the candidate commit
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Install locked dependencies and check the desktop
         shell: bash
         run: |
-          npm ci --include=optional
-          npm --prefix desktop ci
+          npm ci --include=optional --ignore-scripts --no-audit --no-fund
+          npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
       # Native media tools (ffmpeg + openh264 + zlib) are pinned by SHA-256 in
@@ -273,7 +388,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
-          MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          MEDIA_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
         run: |
           node scripts/ci/r2-cache.ts restore \
             --channel release \
@@ -288,7 +403,8 @@ jobs:
           path: |
             desktop/.media
             desktop/media.sha256
-          key: media-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          # v2: entries before the Mac mini was removed must not be restored.
+          key: media-v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
       - name: Prepare MinGW
         if: steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' && runner.os == 'Windows'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -342,14 +458,15 @@ jobs:
           .media/ffmpeg -hide_banner -encoders | grep libopenh264
           .media/ffprobe -version
       - name: Save native media tools to R2
-        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
+        # Only promote media built here from pinned sources, never a GitHub Actions cache hit.
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
-          MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          MEDIA_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
         run: |
           node scripts/ci/r2-cache.ts save \
             --channel release \
@@ -359,7 +476,7 @@ jobs:
             --path desktop/.media \
             --path desktop/media.sha256
       - name: Cache verified media before packaging (GHA fallback)
-        if: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.preview_sha && matrix.host != 'opentv-macos-arm64' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -375,7 +492,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
-          ELECTRON_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
+          ELECTRON_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
         run: |
           case "$RUNNER_OS" in
             Linux)   base_dir="$HOME/.cache" ;;
@@ -388,10 +505,15 @@ jobs:
             --namespace electron \
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
+      - name: Inject release version after restoring caches keyed by the original lockfile
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: node scripts/release/sync-versions.ts "$GITHUB_REF_NAME"
       - name: Configure isolated test update cache and provider
         run: node desktop/scripts/update-channel.mjs
       - name: Build application
         env:
+          OPENTV_TEST_ENDPOINTS: ${{ inputs.api_env == 'test' && secrets.OPENTV_TEST_ENDPOINTS || '' }}
           OPENTV_DESKTOP_SOURCEMAPS: ${{ !inputs.preview_sha && '1' || '' }}
           OPENTV_SENTRY_DSN: ${{ !inputs.preview_sha && vars.OPENTV_SENTRY_DSN || '' }}
           OPENTV_SENTRY_NATIVE_REPORTS: ${{ !inputs.preview_sha && vars.OPENTV_SENTRY_NATIVE_REPORTS || '' }}
@@ -427,11 +549,30 @@ jobs:
           if ((Get-AuthenticodeSignature -FilePath release/*-setup.exe).Status -ne 'NotSigned') {
             throw 'Unexpected signature on unsigned NSIS candidate.'
           }
+      # The cached ZIP is checked against signing.json before use. Restore and
+      # save both run before any Certum credential reaches the job.
+      - name: Restore pinned ssign archive
+        id: ssign_cache
+        if: matrix.certum
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          key: ssign-windows-${{ hashFiles('scripts/windows-signing/signing.json') }}
       - name: Prepare pinned ssign and Windows SDK SignTool
         id: tools
         if: matrix.certum
         shell: pwsh
+        env:
+          SSIGN_ARCHIVE: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          # Optional same-SHA-256 copy of the release ZIP, tried before the crates.io source build.
+          SSIGN_MIRROR_URL: ${{ vars.SSIGN_MIRROR_URL }}
         run: ./scripts/windows-signing/Setup-Tools.ps1
+      - name: Save pinned ssign archive
+        if: matrix.certum && steps.ssign_cache.outputs.cache-hit != 'true' && steps.tools.outputs.cache == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          key: ${{ steps.ssign_cache.outputs.cache-primary-key }}
       - name: Sign Windows app, uninstaller and NSIS installer
         if: matrix.certum
         working-directory: desktop
@@ -513,6 +654,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MAC_APP_NAME: ${{ steps.brand.outputs.mac_app_name }}
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
           # @electron/notarize appends the full Apple log to rejection errors.
@@ -531,9 +673,9 @@ jobs:
             echo "::error::Expected exactly one non-empty DMG in desktop/release"
             exit 1
           fi
-          apps=("$PWD"/release/mac*/"OpenDesign TV.app")
+          apps=("$PWD"/release/mac*/"$MAC_APP_NAME")
           if [[ ${#apps[@]} -ne 1 || ! -d "${apps[0]}" ]]; then
-            echo "::error::Expected exactly one OpenDesign TV.app bundle in desktop/release"
+            echo "::error::Expected exactly one $MAC_APP_NAME bundle in desktop/release"
             exit 1
           fi
           # notarize() resolves relative paths in a temporary directory and runs
@@ -589,13 +731,23 @@ jobs:
         if: runner.os == 'macOS' && inputs.sign
         shell: bash
         working-directory: desktop
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MAC_APP_NAME: ${{ steps.brand.outputs.mac_app_name }}
+          BRAND_DISPLAY_NAME: ${{ steps.brand.outputs.brand_display_name }}
+          MAC_HELPERS: ${{ steps.brand.outputs.mac_helpers }}
         run: |
-          apps=(release/mac*/"OpenDesign TV.app")
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]
+          developer_id='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "'$APPLE_TEAM_ID'"'
+          apps=(release/mac*/"$MAC_APP_NAME")
           app="${apps[0]}"
           plist="$app/Contents/Info.plist"
+          bundle_id="$(node -p 'require("./scripts/channel.cjs")().appId')"
+          [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$bundle_id" ]]
+          codesign --verify --deep --strict -R="identifier \"$bundle_id\" and $developer_id" "$app"
           [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == OpenTV ]]
-          [[ "$(plutil -extract CFBundleName raw "$plist")" == "OpenDesign TV" ]]
-          [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "OpenDesign TV" ]]
+          [[ "$(plutil -extract CFBundleName raw "$plist")" == "${MAC_APP_NAME%.app}" ]]
+          [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "$BRAND_DISPLAY_NAME" ]]
           test -x "$app/Contents/MacOS/OpenTV"
           test -x "$app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
           server="$app/Contents/Resources/app-server"
@@ -607,17 +759,20 @@ jobs:
           done
           node scripts/security.cjs "$app"
           node scripts/smoke-sidecar.cjs "$app"
-          codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
             xcrun stapler validate "$app"
             spctl --assess --type execute -vv "$app" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.log"
             grep -Fx 'source=Notarized Developer ID' "$RUNNER_TEMP/gatekeeper.log"
-            codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/*.dmg
+            codesign --verify --strict -R="$developer_id" release/*.dmg
             ls -l release/*.dmg release/*.zip
           else
             spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
           fi
-          for bundle in "$app" "$app/Contents/Frameworks/OpenDesign TV Helper.app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
+          bundles=("$app")
+          while IFS= read -r helper; do
+            bundles+=("$app/Contents/Frameworks/$helper.app")
+          done <<< "$MAC_HELPERS"
+          for bundle in "${bundles[@]}"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
           node scripts/smoke-pi.cjs "$app"
@@ -657,6 +812,8 @@ jobs:
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release
+        env:
+          ARTIFACT_PREFIX: ${{ steps.brand.outputs.artifact_prefix }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -671,19 +828,19 @@ jobs:
           }
           case "$RUNNER_OS" in
             macOS)
-              require_file 'OpenDesign-TV-*.dmg' ./OpenDesign-TV-*.dmg
-              require_file 'OpenDesign-TV-*.zip' ./OpenDesign-TV-*.zip
+              require_file "$ARTIFACT_PREFIX-*.dmg" ./"$ARTIFACT_PREFIX"-*.dmg
+              require_file "$ARTIFACT_PREFIX-*.zip" ./"$ARTIFACT_PREFIX"-*.zip
               # Notarized DMGs may omit update info. The ZIP supplies the blockmap.
-              require_file 'OpenDesign-TV-*.zip.blockmap' ./OpenDesign-TV-*.zip.blockmap
+              require_file "$ARTIFACT_PREFIX-*.zip.blockmap" ./"$ARTIFACT_PREFIX"-*.zip.blockmap
               require_file latest-mac.yml latest-mac.yml
               ;;
             Windows)
-              require_file 'OpenDesign-TV-*-setup.exe' ./OpenDesign-TV-*-setup.exe
-              require_file 'OpenDesign-TV-*.blockmap' ./OpenDesign-TV-*.blockmap
+              require_file "$ARTIFACT_PREFIX-*-setup.exe" ./"$ARTIFACT_PREFIX"-*-setup.exe
+              require_file "$ARTIFACT_PREFIX-*.blockmap" ./"$ARTIFACT_PREFIX"-*.blockmap
               require_file latest.yml latest.yml
               ;;
             Linux)
-              require_file 'OpenDesign-TV-*.AppImage' ./OpenDesign-TV-*.AppImage
+              require_file "$ARTIFACT_PREFIX-*.AppImage" ./"$ARTIFACT_PREFIX"-*.AppImage
               require_file latest-linux.yml latest-linux.yml
               ;;
             *) echo "::error::Unexpected platform $RUNNER_OS"; exit 1 ;;
@@ -691,32 +848,59 @@ jobs:
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
           printf '%s\n' "$OPENTV_UPDATE_CHANNEL" > candidate-update-channel.txt
+      - name: Check final package sizes and resource changes
+        run: node desktop/scripts/check-package.mjs
+      - name: Generate desktop CycloneDX SBOM
+        if: inputs.profile == 'release'
+        id: sbom
+        run: node scripts/release/sbom.ts
+      - name: Attest desktop build provenance
+        if: needs.validate.outputs.attest == 'true' && steps.attest_runner.outcome == 'success'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.dmg
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.zip
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*-setup.exe
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.AppImage
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.cdx.json
+      - name: Attest desktop SBOM
+        if: needs.validate.outputs.attest == 'true' && steps.attest_runner.outcome == 'success'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.dmg
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.zip
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*-setup.exe
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.AppImage
+          sbom-path: ${{ steps.sbom.outputs.path }}
       - name: Upload candidates and update metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           retention-days: ${{ inputs.preview_sha && 7 || 0 }}
           overwrite: ${{ inputs.preview_sha != '' }}
-          name: ${{ inputs.preview_sha && format('test-{0}-{1}-', inputs.preview_id, inputs.preview_sha) || inputs.profile == 'test' && 'test-' || '' }}OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
+          name: ${{ inputs.preview_sha && format('test-{0}-{1}-', inputs.preview_id, inputs.preview_sha) || inputs.profile == 'test' && 'test-' || '' }}desktop-${{ matrix.runner }}-${{ matrix.arch }}
           if-no-files-found: error
           compression-level: 0
           path: |
             desktop/release/candidate-api-env.txt
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.cdx.json
             desktop/release/candidate-update-channel.txt
-            desktop/release/OpenDesign-TV-*.AppImage
-            desktop/release/OpenDesign-TV-*.dmg
-            desktop/release/OpenDesign-TV-*.zip
-            desktop/release/OpenDesign-TV-*-setup.exe
-            desktop/release/OpenDesign-TV-*.blockmap
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.AppImage
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.dmg
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.zip
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*-setup.exe
+            desktop/release/${{ steps.brand.outputs.artifact_prefix }}-*.blockmap
             desktop/release/latest*.yml
       - name: Save Electron cache to R2
-        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
-          ELECTRON_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
+          ELECTRON_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
         run: |
           case "$RUNNER_OS" in
             Linux)
@@ -742,18 +926,38 @@ jobs:
       - name: Show first-launch instructions for internal testers
         shell: bash
         if: (runner.os == 'macOS' && env.NOTARIZE != 'true') || (runner.os == 'Windows' && inputs.profile == 'test')
+        env:
+          MAC_APP_NAME: ${{ steps.brand.outputs.mac_app_name }}
+          BRAND_DISPLAY_NAME: ${{ steps.brand.outputs.brand_display_name }}
         run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ### 内部测试包首次打开说明
           仅供内部测试。请先确认安装包来自本次构建。
 
-          - macOS 包未经公证，首次打开 OpenDesign TV（OpenDesign TV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenDesign TV 提示旁点「仍要打开」。
+          - macOS 包未经公证，首次打开 ${BRAND_DISPLAY_NAME}（${MAC_APP_NAME}）如被拦截，请前往「系统设置 → 隐私与安全性」，在 ${BRAND_DISPLAY_NAME} 提示旁点「仍要打开」。
           - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
           EOF
 
+  # Share packaging steps, never OIDC permissions, with test and branch runs.
+  release_package:
+    if: ${{ !inputs.validate_only && needs.validate.outputs.attest == 'true' }}
+    name: release package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
+    needs: validate
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ${{ matrix.host || matrix.runner }}
+    environment: *package_environment
+    concurrency: *package_concurrency
+    strategy: *package_strategy
+    timeout-minutes: 90
+    env: *package_env
+    steps: *package_steps
+
   screenshots:
-    needs: package
-    if: ${{ !cancelled() && !inputs.preview_sha && needs.package.result != 'skipped' && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
+    needs: [package, release_package]
+    if: ${{ !cancelled() && !inputs.preview_sha && (needs.package.result != 'skipped' || needs.release_package.result != 'skipped') && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - name: Collect UI screenshots from the package matrix

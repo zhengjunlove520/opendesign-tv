@@ -31,8 +31,8 @@ const electron = `
       };
     },
   });
-  export let autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu,
-    nativeTheme, powerMonitor, safeStorage, session, shell;
+  export let autoUpdater, BrowserWindow, desktopCapturer, Notification, dialog, ipcMain, Menu,
+    nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences;
 `;
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -47,11 +47,14 @@ try {
   // launch from finding a server executable or opening a port.
   process.resourcesPath = home;
   Object.assign(process.env, {
+    OPENTV_EXTRA_CA_CERTS: join(home, 'private roots.pem'),
     HOME: home, USERPROFILE: home, OPENTV_HOME: home,
     OPENTV_CONFIG_PATH: join(home, 'config.json'), OPENTV_TELEMETRY: '0',
   });
   const { calls } = await import('electron');
   await import('../dist/main.mjs');
+  assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined,
+    'Main must remove the sidecar CA setting before renderer processes inherit its environment');
   assert.deepEqual(calls[0], ['getPath', 'appData']);
   assert.ok(calls.some(([method, event]) => method === 'on' && event === 'before-quit'),
     'Main implementation did not register its shutdown handler');

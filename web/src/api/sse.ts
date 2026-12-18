@@ -1,3 +1,4 @@
+import { getHost } from '../host';
 import { connectJobEvents, notifyJobProgress } from './job-poll';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { apiFetch, apiUrl, canOpenEvents, isApiMounted, watchApiSession } from './transport';
@@ -118,7 +119,7 @@ export function subscribeEvents(
       disconnect();
       if (!closed && reconnectTimer === null) {
         let delay = 2500;
-        if (isApiMounted()) {
+        if (isApiMounted() || getHost().surface === 'desktop') {
           // Add jitter even at the cap so tabs do not resynchronize.
           const ceiling = Math.min(30_000, delay * 1.25 * 2 ** failures);
           delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));

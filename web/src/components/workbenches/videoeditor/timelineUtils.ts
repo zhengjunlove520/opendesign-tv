@@ -31,7 +31,6 @@ export function resolveMediaTrack(
   return 'audio-vo';
 }
 
-export type SubtitleStyleKind = 'classic' | 'cinema' | 'vivid';
 
 export interface ActiveVideoFrameState {
   activeClip: EditorTimelineClip | null;

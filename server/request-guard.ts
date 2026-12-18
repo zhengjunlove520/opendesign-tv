@@ -103,6 +103,9 @@ function acceptsBody(c: Context, route: string) {
   const req = c.req.raw;
   const type = mediaType(req);
   if (type === 'multipart/form-data' && multipartRoutes.has(req.method + ' ' + route)) return true;
+  if (req.method === 'POST' && route === '/voice-companion/transcribe') {
+    return type === 'multipart/form-data' || /^audio\/[\w.+-]+$/.test(type ?? '');
+  }
   if (req.method === 'POST' && route === '/projects/import') {
     return type === 'multipart/form-data' || type === 'application/zip' || type === 'application/octet-stream';
   }

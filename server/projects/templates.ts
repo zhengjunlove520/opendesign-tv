@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { loadGraphModels, type BlockedNode } from './account-models.ts';
 import type { ProviderService } from '../providers/store.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -6,6 +7,8 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isWorkflowSource } from '../../shared/node-validation.ts';
+import { isInteractiveWorkflowTemplate } from '../../shared/interactive-cms.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import type {
   AspectRatio,
@@ -17,12 +20,9 @@ import type {
 } from '../../shared/types.ts';
 import { storedNodes } from './asset-paths.ts';
 import { importCanvasFromZip, importProjectZip } from './archive.ts';
-import {
-  PrismTemplateCatalog,
-  type PrismTemplateCatalogOptions,
-  type PrismTemplateCatalogStatus,
-} from './prism-templates.ts';
+import { PrismTemplateCatalog, type PrismTemplateCatalogOptions, type PrismTemplateCatalogStatus } from './prism-templates.ts';
 import { ProjectStore, writeJsonAtomic } from './store.ts';
+import { createInteractivePrismCatalog, listInteractiveWorkflowTemplates, listInteractiveWorkflowTemplatesWithStatus, localizeWorkflowTemplate } from './templates-interactive.ts';
 
 export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
   {
@@ -313,8 +313,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
           voiceId: 'Kore',
           speakerVoice: 'Kore',
           audioTrackKind: 'voiceover',
-          dialogueText: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
-          prompt: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
+          dialogueText: `大家好，欢迎来到 ${BRAND.displayName}，用十分之一成本做出电影级短剧。`,
+          prompt: `大家好，欢迎来到 ${BRAND.displayName}，用十分之一成本做出电影级短剧。`,
         },
       },
       {
@@ -481,7 +481,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     const newId = `node-${randomUUID().slice(0, 8)}`;
     idMap.set(node.id, newId);
     const clonedData = structuredClone(node.data);
-    clonedData.status = 'idle';
+    if (!isWorkflowSource(template, node)) clonedData.status = 'idle';
     delete clonedData.lastJobId;
     delete clonedData.errorMessage;
     // A/B comparisons need distinct video families even when only one alternative exists.
@@ -508,26 +508,6 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
   return { nodes: laidOutNodes, edges, ...routing?.report(laidOutNodes) };
 }
 
-function localizeTemplate(template: WorkflowTemplate, locale?: string): WorkflowTemplate {
-  if (!locale || !template.i18n) return template;
-  const trimmed = locale.trim();
-  const base = trimmed.split('-')[0]?.toLowerCase();
-  const entry =
-    template.i18n[trimmed] ??
-    Object.entries(template.i18n).find(
-      ([key]) => key.toLowerCase() === trimmed.toLowerCase() || (base && key.toLowerCase().startsWith(`${base}-`)),
-    )?.[1];
-  if (!entry) return template;
-  return {
-    ...template,
-    name: entry.name || template.name,
-    description: entry.description || template.description,
-    badge: entry.badge ?? template.badge,
-    posterTag: entry.posterTag ?? template.posterTag,
-    tags: entry.tags?.length ? entry.tags : template.tags,
-  };
-}
-
 export interface ListTemplatesOptions {
   locale?: string;
   refresh?: boolean;
@@ -536,14 +516,13 @@ export interface ListTemplatesOptions {
 export class TemplateStore {
   readonly templatesPath: string;
   readonly prismCatalog: PrismTemplateCatalog;
+  readonly interactivePrismCatalog: PrismTemplateCatalog | null;
   private readonly syncErrorContext = new AsyncLocalStorage<{ syncError: string | null }>();
 
-  constructor(templatesPath?: string, prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions) {
+  constructor(templatesPath?: string, prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions, interactivePrismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions) {
     this.templatesPath = path.resolve(templatesPath ?? getTemplatesFilePath());
-    this.prismCatalog =
-      prismCatalog instanceof PrismTemplateCatalog
-        ? prismCatalog
-        : new PrismTemplateCatalog(prismCatalog);
+    this.prismCatalog = prismCatalog instanceof PrismTemplateCatalog ? prismCatalog : new PrismTemplateCatalog(prismCatalog);
+    this.interactivePrismCatalog = createInteractivePrismCatalog(this.prismCatalog, interactivePrismCatalog);
   }
 
   private async readCustomTemplates(): Promise<WorkflowTemplate[]> {
@@ -606,7 +585,7 @@ export class TemplateStore {
     if (ctx) {
       ctx.syncError = prismResult.syncError;
     }
-    const prism = prismResult.templates;
+    const prism = prismResult.templates.filter((t) => !isInteractiveWorkflowTemplate(t));
 
     // Merge priority: user custom > Prism CMS published.
     // Repository & inline built-in starters act strictly as offline fallbacks when Prism returns none,
@@ -615,9 +594,9 @@ export class TemplateStore {
     const seen = new Set<string>();
     const add = (list: WorkflowTemplate[], shouldLocalize: boolean) => {
       for (const item of list) {
-        if (!item?.id || seen.has(item.id)) continue;
+        if (!item?.id || seen.has(item.id) || isInteractiveWorkflowTemplate(item)) continue;
         seen.add(item.id);
-        merged.push(shouldLocalize ? localizeTemplate(item, locale) : item);
+        merged.push(shouldLocalize ? localizeWorkflowTemplate(item, locale) : item);
       }
     };
 
@@ -632,19 +611,28 @@ export class TemplateStore {
     return category ? merged.filter((t) => t.category === category) : merged;
   }
 
-  async getTemplate(id: string, opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate | undefined> {
-    const all = await this.listTemplates(undefined, opts);
-    const direct = all.find((t) => t.id === id);
-    if (direct) return direct;
+  listInteractiveTemplates(opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate[]> {
+    return listInteractiveWorkflowTemplates(this.interactivePrismCatalog, this.prismCatalog, opts);
+  }
 
+  listInteractiveTemplatesWithStatus(opts: ListTemplatesOptions = {}): Promise<{ templates: WorkflowTemplate[]; syncError: string | null }> {
+    return listInteractiveWorkflowTemplatesWithStatus(this.interactivePrismCatalog, this.prismCatalog, opts);
+  }
+
+  async getInteractiveTemplate(id: string, opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate | undefined> {
+    return (await this.listInteractiveTemplates(opts)).find((t) => t.id === id);
+  }
+
+  async getTemplate(id: string, opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate | undefined> {
+    const direct = (await this.listTemplates(undefined, opts)).find((t) => t.id === id);
+    if (direct) return direct;
     // Keep legacy repository/built-in starters resolvable by explicit ID (e.g. DSH deep links
     // and existing project/template references) even when omitted from online catalog listings.
     const locale = opts.locale ?? 'zh-CN';
-    const repository = await this.readRepositoryTemplates(opts.refresh);
-    const repoMatch = repository.find((t) => t.id === id);
-    if (repoMatch) return localizeTemplate(repoMatch, locale);
+    const repoMatch = (await this.readRepositoryTemplates(opts.refresh)).find((t) => t.id === id && !isInteractiveWorkflowTemplate(t));
+    if (repoMatch) return localizeWorkflowTemplate(repoMatch, locale);
     const builtinMatch = TemplateStore.builtinTemplates().find((t) => t.id === id);
-    return builtinMatch ? localizeTemplate(builtinMatch, locale) : undefined;
+    return builtinMatch ? localizeWorkflowTemplate(builtinMatch, locale) : undefined;
   }
 
   async getCatalogStatus(): Promise<PrismTemplateCatalogStatus> {
@@ -751,21 +739,8 @@ export class TemplateStore {
         if (routing) {
           for (const ref of project.canvases) {
             const doc = ref.id === canvas.id ? canvas : await projectStore.getCanvas(project.id, ref.id);
-            let changed = false;
-            const nextNodes = doc.nodes.map((node) => {
-              if (node.type !== 'image' && node.type !== 'video') return node;
-              const cloned = structuredClone(node.data);
-              const beforeModel = cloned.model;
-              const beforeProvider = cloned.providerId;
-              routing.bind(node.type, cloned, true, true);
-              if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
-                changed = true;
-                return { ...node, data: cloned };
-              }
-              return node;
-            });
-            if (changed) {
-              const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: nextNodes });
+            if (routing.bindTemplate(doc)) {
+              const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: doc.nodes });
               if (ref.id === canvas.id) canvas = saved;
             }
           }
@@ -824,23 +799,8 @@ export class TemplateStore {
       });
       if (opts.providers) {
         const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
-        if (routing) {
-          let changed = false;
-          const nextNodes = canvas.nodes.map((node) => {
-            if (node.type !== 'image' && node.type !== 'video') return node;
-            const cloned = structuredClone(node.data);
-            const beforeModel = cloned.model;
-            const beforeProvider = cloned.providerId;
-            routing.bind(node.type, cloned, true, true);
-            if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
-              changed = true;
-              return { ...node, data: cloned };
-            }
-            return node;
-          });
-          if (changed) {
-            canvas = await projectStore.updateCanvas(projectId, canvas.id, { nodes: nextNodes });
-          }
+        if (routing?.bindTemplate(canvas)) {
+          canvas = await projectStore.updateCanvas(projectId, canvas.id, { nodes: canvas.nodes });
         }
       }
       return { canvas, template };

@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import type { Preferences } from '../../store/preferences';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
@@ -24,6 +25,7 @@ import {
   agentSupportsOpenTvTools,
   formatReasoningLabel,
   getAgentModelItems,
+  getLocalAgentProbeState,
   matchSupportedReasoning,
   resolveReasoningForModel,
 } from '@shared/agent-utils';
@@ -31,6 +33,7 @@ import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '@/store/useAppStore';
 import { AgentAvatar, ModelAvatar } from '@/components/common/BrandIcons';
+import { getLocalAgentProbeCopy } from '@/i18n/local-agents';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { trackUiClick } from '@/tracking/tracert';
@@ -88,7 +91,7 @@ function canonicalizeAgentId(raw?: string): string {
 }
 
 function agentShortBadge(agent: LocalAgentInfo, isZh: boolean): string {
-  if (agent.id === 'opentv-native') return 'OpenDesign TV';
+  if (agent.id === 'opentv-native') return BRAND.displayName;
   if (agent.id === 'codex') return 'Codex';
   if (agent.id === 'claude' || agent.id === 'openclaude') return 'Claude';
   if (agent.id === 'gemini') return 'Gemini';
@@ -139,7 +142,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const accountStatus = useAppStore((s) => s.accountStatus);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
+  const cancelInspectLocalAgent = useAppStore((s) => s.cancelInspectLocalAgent);
   const openModal = useAppStore((s) => s.openModal);
+  const probeCopy = getLocalAgentProbeCopy(isZh ? 'zh-CN' : 'en-US');
 
   const canonicalAgentId = canonicalizeAgentId(agentId);
   const [open, setOpen] = useState(false);
@@ -153,7 +158,6 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const [search, setSearch] = useState('');
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [inspectingId, setInspectingId] = useState<string | null>(null);
-  const [openRefreshed, setOpenRefreshed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const preferences = useAppStore(s => s.preferences);
   const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites(preferences));
@@ -185,7 +189,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     });
     const entry: LocalAgentInfo = {
       id: 'opentv-native',
-      label: isZh ? 'OpenDesign TV 智能导演' : 'OpenDesign TV Native',
+      label: isZh ? `${BRAND.displayName} 智能导演` : `${BRAND.displayName} Native`,
       bin: 'builtin',
       installed: true,
       supportsMcp: true,
@@ -324,16 +328,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   }, [open, canonicalAgentId]);
 
   useEffect(() => {
-    if (!open) {
-      setOpenRefreshed(false);
-      return;
-    }
-    let cancelled = false;
-    setOpenRefreshed(false);
+    if (!open) return;
     updatePopoverPosition();
-    void refreshAgents().finally(() => {
-      if (!cancelled) setOpenRefreshed(true);
-    });
+    void refreshAgents();
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) {
@@ -341,41 +338,18 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
       }
       setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', updatePopoverPosition);
     window.addEventListener('scroll', updatePopoverPosition, true);
     return () => {
-      cancelled = true;
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', updatePopoverPosition);
       window.removeEventListener('scroll', updatePopoverPosition, true);
     };
   }, [open, updatePopoverPosition, refreshAgents]);
-
-  // Auto-inspect installed CLI agent once when browsing it if model list is empty
-  useEffect(() => {
-    if (!open || !openRefreshed || !browsingAgent) return;
-    if (
-      browsingAgent.id === 'opentv-native' ||
-      !browsingAgent.installed ||
-      browsingAgent.auth === 'missing'
-    ) {
-      return;
-    }
-    const items = getAgentModelItems(browsingAgent);
-    if (items.length > 0 || autoInspectedRef.current.has(browsingAgent.id)) return;
-
-    autoInspectedRef.current.add(browsingAgent.id);
-    setInspectingId(browsingAgent.id);
-    void inspectLocalAgent(browsingAgent.id).finally(() => {
-      setInspectingId((cur) => (cur === browsingAgent.id ? null : cur));
-    });
-  }, [open, openRefreshed, browsingAgent, inspectLocalAgent]);
 
   const favoriteSet = useMemo(
     () => new Set(favorites.map((f) => `${f.agentId}\0${f.modelId}`)),
@@ -435,6 +409,16 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
       reasoning: nextReasoning === 'default' ? undefined : nextReasoning,
     });
 
+    // Only inspect on demand when the user actively selects an explicitly unchecked installed CLI agent.
+    if (
+      targetAgent.id !== 'opentv-native' &&
+      targetAgent.installed &&
+      targetAgent.probeState === 'unchecked' &&
+      (!targetModel || targetModel.source === 'alias')
+    ) {
+      void inspectLocalAgent(targetAgent.id);
+    }
+
     const isSameModel = canonicalAgentId === targetAgent.id && modelId === nextModelId;
     const hasReasoning = Boolean(targetModel?.reasoning?.length);
     if (closeAfter || isSameModel || !hasReasoning) {
@@ -442,17 +426,49 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     }
   };
 
+  const handleInspectSingle = useCallback(async (targetId: string) => {
+    setInspectingId(targetId);
+    try {
+      await inspectLocalAgent(targetId);
+    } finally {
+      setInspectingId((cur) => (cur === targetId ? null : cur));
+    }
+  }, [inspectLocalAgent]);
+
+  const inspectIfUnchecked = useCallback(
+    (ag: LocalAgentInfo | undefined) => {
+      if (
+        !ag ||
+        ag.id === 'opentv-native' ||
+        !ag.installed ||
+        ag.probeState !== 'unchecked' ||
+        autoInspectedRef.current.has(ag.id)
+      ) {
+        return;
+      }
+      autoInspectedRef.current.add(ag.id);
+      void handleInspectSingle(ag.id);
+    },
+    [handleInspectSingle],
+  );
+
+  // If the picker opens directly on an already-active unchecked local CLI agent,
+  // inspect ONLY that single agent once (never on the built-in tab, never auto-retrying failures).
+  useEffect(() => {
+    if (!open || isFavoritesTab || !browsingAgent) return;
+    if (browsingAgent.id !== canonicalAgentId || browsingAgent.id === 'opentv-native') return;
+    inspectIfUnchecked(browsingAgent);
+  }, [open, isFavoritesTab, browsingAgent, canonicalAgentId, inspectIfUnchecked]);
+
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
       if (browsingAgent && browsingAgent.id !== 'opentv-native') {
-        setInspectingId(browsingAgent.id);
-        await inspectLocalAgent(browsingAgent.id);
+        await handleInspectSingle(browsingAgent.id);
       } else {
         await refreshAgents(true);
       }
     } finally {
-      setInspectingId(null);
       setRefreshing(false);
     }
   };
@@ -596,18 +612,10 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                   {visibleAgents.map((ag) => {
                     const isTabActive = !isFavoritesTab && browsingAgent?.id === ag.id;
                     const isCurrentEngine = canonicalAgentId === ag.id;
-                    const isReady = ag.installed && ag.auth !== 'missing';
-                    const statusHint = isReady
-                      ? ag.label
-                      : `${ag.label} · ${
-                          !ag.installed
-                            ? isZh
-                              ? '未安装'
-                              : 'Not installed'
-                            : isZh
-                              ? '需要登录'
-                              : 'Sign-in required'
-                        }`;
+                    const probeState = getLocalAgentProbeState(ag);
+                    const isSelectable = ag.installed && probeState !== 'auth_required';
+                    const statusHint =
+                      probeState === 'ready' ? ag.label : `${ag.label} · ${probeCopy.statusLabel[probeState]}`;
                     return (
                       <Button
                         key={ag.id}
@@ -619,12 +627,14 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                         title={statusHint}
                         data-active={isTabActive || undefined}
                         data-current={isCurrentEngine || undefined}
-                        data-unready={!isReady || undefined}
+                        data-unready={!isSelectable || undefined}
+                        data-probe-state={probeState}
                         data-picker-agent={ag.id}
                         className="otv-picker-rail-btn"
                         onClick={() => {
                           setActiveTab(ag.id);
                           setSearch('');
+                          inspectIfUnchecked(ag);
                         }}
                       >
                         <span className="otv-picker-rail-avatar" data-engine={ag.id} aria-hidden="true">
@@ -784,8 +794,10 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                     )}
                   </div>
                 ) : browsingAgent ? (() => {
-                  const isReady = browsingAgent.installed && browsingAgent.auth !== 'missing';
-                  const allItems = isReady ? getAgentModelItems(browsingAgent) : [];
+                  const probeState = getLocalAgentProbeState(browsingAgent);
+                  const isSelectable = browsingAgent.installed && probeState !== 'auth_required';
+                  const isInspectingCurrent = inspectingId === browsingAgent.id;
+                  const allItems = isSelectable ? getAgentModelItems(browsingAgent) : [];
                   const filteredItems = query
                     ? allItems.filter(
                         (m) =>
@@ -806,6 +818,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                     Boolean(modelId && modelId !== 'default') &&
                     !allItems.some((m) => m.id === modelId);
                   const supportsTools = agentSupportsOpenTvTools(browsingAgent);
+                  const isLocalCli = browsingAgent.id !== 'opentv-native';
 
                   return (
                     <>
@@ -814,6 +827,26 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                           {browsingAgent.label}
                         </span>
                         <span className="otv-picker-agent-meta-pills">
+                          {isLocalCli && probeState !== 'not_installed' && probeState !== 'ready' && (
+                            <span
+                              className="otv-picker-cap-pill"
+                              data-testid="picker-agent-probe-pill"
+                              data-tone={probeState === 'auth_required' ? 'warning' : probeState === 'failed' ? 'danger' : 'unchecked'}
+                            >
+                              {isInspectingCurrent ? probeCopy.checking : probeCopy.authStatusLabel[probeState]}
+                            </span>
+                          )}
+                          {isLocalCli && isInspectingCurrent && (
+                            <Button
+                              variant="plain"
+                              type="button"
+                              className="otv-picker-cap-switch"
+                              data-testid="picker-agent-cancel-check"
+                              onClick={() => cancelInspectLocalAgent(browsingAgent.id)}
+                            >
+                              {probeCopy.cancel}
+                            </Button>
+                          )}
                           {supportsTools && (
                             <span className="otv-picker-cap-pill">
                               <RiToolsLine size={10} />
@@ -827,7 +860,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                       </div>
 
                       <div className="otv-picker-list" role="listbox" aria-label={browsingAgent.label}>
-                        {!isReady ? (
+                        {!isSelectable ? (
                           <div className="otv-picker-unavailable">
                             <p className="otv-picker-muted">
                               {!browsingAgent.installed
@@ -839,6 +872,19 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                     ? `${browsingAgent.label} 需要先登录授权`
                                     : `${browsingAgent.label} requires sign-in`)}
                             </p>
+                            {browsingAgent.installed && (
+                              <Button
+                                variant="plain"
+                                type="button"
+                                className="otv-picker-empty-cta"
+                                data-testid="picker-agent-retry-check"
+                                disabled={isInspectingCurrent}
+                                onClick={() => void handleInspectSingle(browsingAgent.id)}
+                              >
+                                <RiRefreshLine size={12} className={isInspectingCurrent ? 'otv-spin' : ''} />
+                                <span>{probeCopy.recheck}</span>
+                              </Button>
+                            )}
                             <Button
                               variant="plain"
                               type="button"
@@ -854,6 +900,25 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                           </div>
                         ) : (
                           <>
+                            {isLocalCli && probeState === 'failed' && (
+                              <div className="otv-picker-cap-note" data-tone="danger" data-testid="picker-agent-probe-banner">
+                                <RiInformationLine size={13} aria-hidden="true" />
+                                <div className="otv-picker-cap-note-body">
+                                  <span>{browsingAgent.discoveryError || probeCopy.lastCheckFailed}</span>
+                                  <Button
+                                    variant="plain"
+                                    type="button"
+                                    className="otv-picker-cap-switch"
+                                    data-testid="picker-agent-manual-check"
+                                    disabled={isInspectingCurrent}
+                                    onClick={() => void handleInspectSingle(browsingAgent.id)}
+                                  >
+                                    {isInspectingCurrent ? probeCopy.checking : probeCopy.retryCheck}
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+
                             {!supportsTools && (
                               <div className="otv-picker-cap-note">
                                 <RiInformationLine size={13} aria-hidden="true" />
@@ -861,7 +926,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                   <span>
                                     {isZh
                                       ? `该 Agent 仅支持纯对话，无法直接操控画布节点与生成素材。`
-                                      : `This Agent runs in chat-only mode and cannot control OpenDesign TV canvas tools.`}
+                                      : `This Agent runs in chat-only mode and cannot control ${BRAND.displayName} canvas tools.`}
                                   </span>
                                   <Button
                                     variant="plain"

@@ -10,7 +10,7 @@
 | `/pack mac` | `preview:mac` | Apple Silicon，Developer ID 签名，免公证 |
 | `/pack all` | `preview:all` | 两个独立的单平台任务 |
 
-可在平台后指定当前提交的 7 至 40 位 SHA，例如 `/pack mac a1b2c3d`。签名前建议使用完整 SHA。命令末尾也可加 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。无需新增签名密钥。复用现有 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`，以及可选的缓存公共地址 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
+可在平台后指定当前提交的 7 至 40 位 SHA，例如 `/pack mac a1b2c3d`。签名前建议使用完整 SHA。命令末尾也可加 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。两平台都需要 [测试端点配置](../desktop/README.md#api-environment) `OPENTV_TEST_ENDPOINTS`，地址对测试包下载者可见。Mac 还需 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD` 和 `APPLE_TEAM_ID`。可选的缓存公共地址为 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
 
 - 标签由 `Desktop preview label` 接收。这个作业不检出代码，也不传递密钥或产物。主分支上的 `Desktop test previews` 在它成功后重新核对仓库、分支、提交、当前标签、触发和重跑账号及签名审批。取包或交接 Plane 时，请使用后者的运行 ID。普通标签会跳过。
 - 修改预览或候选包工作流的同仓 PR 会自动运行 `contract / validate`，检查测试环境、更新渠道和构建矩阵。这次检查不打包、不签名、不回贴。
@@ -36,6 +36,6 @@ node scripts/ci/preview-plane.ts --pr 123 --run 456 --apply OPEND-1234
 
 ## 每日测试包
 
-每天 UTC 18:23（北京时间次日 02:23）从 main 构建上述两个平台。在 [Desktop test previews](https://github.com/nexu-io/opendesign-tv/actions/workflows/pr-desktop-preview.yml) 选择 Nightly，下载 `test-nightly-<sha>-*` 和分平台截图。默认仅保留 7 天 Actions 产物。
+每天 UTC 18:23（北京时间次日 02:23）从 main 构建上述两个平台。在 [Desktop test previews](https://github.com/nexu-io/opentv/actions/workflows/pr-desktop-preview.yml) 选择 Nightly，下载 `test-nightly-<sha>-*` 和分平台截图。默认仅保留 7 天 Actions 产物。
 
 若需免登录直链，管理员须先批准公开测试包，给 `opentv/desktop/test/nightly/` 配置 7 天生命周期，确认已有发布桶变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`、`CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN` 和密钥 `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 可用，再设置仓库变量 `DESKTOP_NIGHTLY_R2=true`。仅定时任务把两个安装包放在该前缀下按运行 ID 分隔的目录，运行摘要列出下载地址和各安装包 SHA-256。不会更新 test 的 latest.json、自动更新源、stable 或 GitHub Release。PR 包始终只留在 Actions。

@@ -35,7 +35,11 @@ export function registerProductCovers(api: Hono, dist: string) {
     'ab-compare', 'cyber-changan', 'digital-lipsync', 'mecha-wasteland',
     'midnight-call', 'neon-rain', 'twist-revenge', 'xianxia-sword',
   ];
-  const stills = ['project-studio', 'project-film', 'project-storyboard'];
+  const stills = [
+    'project-studio', 'project-film', 'project-storyboard',
+    'ig-midnight-station', 'ig-game-cyber-boss', 'ig-palace-reborn', 'ig-game-fantasy-fork',
+    'ig-neon-rain', 'ig-game-anime-mystery', 'ig-rooftop-sunset', 'ig-game-pixel-dungeon',
+  ];
   for (const file of [
     ...covers.map(name => `covers/${name}.jpg`),
     ...stills.map(name => `stills/${name}.webp`),

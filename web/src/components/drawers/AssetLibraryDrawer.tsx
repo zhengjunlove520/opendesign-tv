@@ -12,6 +12,9 @@ import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { ModelAssetIcon } from '@/components/common/ToolIcons';
+import { openMediaLightbox } from '@/utils/nodeVisuals';
+import { useI18n } from '@/store/useI18n';
+import { IconButton } from 'open-design-ui/icon-button';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -45,6 +48,7 @@ export function requestAssetDrawerTab(tab: AssetDrawerTab): void {
 }
 
 export const AssetLibraryDrawer: React.FC = () => {
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const projectAssets = useAppStore((s) => s.projectAssets);
@@ -395,19 +399,33 @@ export const AssetLibraryDrawer: React.FC = () => {
           )}
           {filtered.map((asset) => {
             const src = api.getAssetFileUrl(asset.projectId, asset);
+            const kind = asset.kind;
+            const previewable = kind === 'image' || kind === 'video';
+            const startDrag = (e: React.DragEvent) => {
+              e.dataTransfer.setData(OPENTV_ASSET_MIME, JSON.stringify(asset));
+              e.dataTransfer.effectAllowed = 'copy';
+            };
             const category = asset.kind === 'model3d' ? asset.kind : (asset.category ?? asset.kind);
             return (
               <div
                 key={`${asset.projectId}:${asset.relativePath}`}
                 className="otv-asset-tile"
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(OPENTV_ASSET_MIME, JSON.stringify(asset));
-                  e.dataTransfer.effectAllowed = 'copy';
-                }}
-                onClick={() => void spawnAssetNode(asset)}
-                title={isZh ? '点击或拖拽到画布' : 'Click or drag onto canvas'}
+                draggable={!previewable}
+                onDragStart={previewable ? undefined : startDrag}
+                title={previewable ? undefined : t.app.mediaPreview.insertHint}
               >
+                {previewable && (
+                  <Button
+                    draggable
+                    onDragStart={startDrag}
+                    type="button"
+                    variant="plain"
+                    className="otv-asset-tile-preview"
+                    title={t.app.mediaPreview.original}
+                    aria-label={`${t.app.mediaPreview.original} · ${asset.name}`}
+                    onClick={() => openMediaLightbox({ kind, url: src, title: asset.name })}
+                  />
+                )}
                 <div className="otv-asset-thumb">
                   {asset.kind === 'image' && <MediaThumbnail src={src} alt={asset.name} />}
                   {asset.kind === 'video' && <MediaThumbnail src={src} kind="video" />}
@@ -436,7 +454,16 @@ export const AssetLibraryDrawer: React.FC = () => {
                 </div>
                 <div className="otv-asset-footer">
                   <span className="otv-asset-name">{asset.name}</span>
-                  <RiAddLine size={12} className="otv-subtle otv-menu-item-plus" aria-hidden="true" />
+                  <IconButton
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    className="otv-asset-add"
+                    title={t.app.mediaPreview.add}
+                    aria-label={t.app.mediaPreview.add}
+                    onClick={() => void spawnAssetNode(asset)}
+                    icon={<RiAddLine size={14} aria-hidden="true" />}
+                  />
                 </div>
               </div>
             );

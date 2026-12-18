@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { isBasePath, type ProductMount } from '@opendesignai/contracts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import { ShellProvider } from '@opendesignai/shell-sdk/react';
@@ -5,11 +6,13 @@ import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import '@/styles/tokens.css';
 import '@/styles/global.css';
+import '@/styles/toast.css';
 import { bindShellHost } from '@/host';
 import { mountApi } from '@/api/transport';
 import manifest from '../open-design.json';
 import { PortalContainer } from '@/productRoot';
 import { createAppRouter } from '@/router';
+import { loadModuleWithRetry } from '@/utils/lazyWithRetry';
 import { initializeStore } from '@/store/useAppStore';
 import { canvasGuard, shellCapabilities } from './host';
 import { shellPreferences } from './preferences';
@@ -17,8 +20,8 @@ import { shellPreferences } from './preferences';
 let mounted = false;
 
 export const mount: ProductMount = async (el, ctx) => {
-  if (typeof ctx.basePath !== 'string' || !isBasePath(ctx.basePath)) throw new Error('Invalid OpenDesign TV base path');
-  if (mounted) throw new Error('OpenDesign TV is already mounted');
+  if (typeof ctx.basePath !== 'string' || !isBasePath(ctx.basePath)) throw new Error(`Invalid ${BRAND.displayName} base path`);
+  if (mounted) throw new Error(`${BRAND.displayName} is already mounted`);
   mounted = true;
   const cleanup: Array<() => void | Promise<void>> = [];
   let disposal: Promise<void> | undefined;
@@ -33,15 +36,16 @@ export const mount: ProductMount = async (el, ctx) => {
       }
     }
     mounted = false;
-    if (errors.length) throw new AggregateError(errors, 'OpenDesign TV cleanup failed');
+    if (errors.length) throw new AggregateError(errors, `${BRAND.displayName} cleanup failed`);
   }
 
   try {
     const sdk = await connectShell(ctx.bridge);
     cleanup.push(bindShellHost(sdk));
-    const [preferences, account] = await Promise.all([
+    const [preferences, account, { formatUserError }] = await Promise.all([
       shellPreferences(sdk.storage),
       sdk.session.getAccount(),
+      loadModuleWithRetry(() => import('@/utils/errorDisplay'), { allowReload: false }),
     ]);
     // Keep the API alive until the store has flushed its last canvas edit.
     cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
@@ -57,6 +61,7 @@ export const mount: ProductMount = async (el, ctx) => {
     cleanup.push(() => root.remove());
 
     const store = initializeStore(preferences, {
+      formatUserError,
       root,
       capabilities: shellCapabilities(sdk),
       locale: ctx.locale,
@@ -98,7 +103,7 @@ export const mount: ProductMount = async (el, ctx) => {
     try {
       await unmount();
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], 'OpenDesign TV mount and cleanup failed');
+      throw new AggregateError([error, cleanupError], `${BRAND.displayName} mount and cleanup failed`);
     }
     throw error;
   }

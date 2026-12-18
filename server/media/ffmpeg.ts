@@ -1,9 +1,12 @@
+import { renderCaptions } from './appkit-captions.ts';
+import type { SubtitleStyleKind } from '../../shared/types.ts';
+import { editorAss } from './editor-captions.ts';
 import { runCommand as execFileAsync } from '../child-processes.ts';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { findExecutable, pathCandidates } from '../executables.ts';
+import { findExecutable, pathCandidates, toolPath } from '../executables.ts';
 import { REPO_ROOT } from '../paths.ts';
 
 
@@ -67,6 +70,7 @@ export interface StitchAudioInput {
 }
 
 export interface SubtitleCue {
+  style?: SubtitleStyleKind;
   startSec: number;
   endSec: number;
   text: string;
@@ -198,15 +202,14 @@ export async function buildEditorSrt(
   return buildSrtFromShots(shots, durations);
 }
 
-let cachedBinaryPaths: { ffmpeg?: string; ffprobe?: string } | null = null;
+type MediaBinaries = { ffmpeg?: string; ffprobe?: string };
+let cachedBinaryPaths: { key: string; paths: MediaBinaries } | undefined;
 
-export async function resolveMediaBinaries(): Promise<{
-  ffmpeg?: string;
-  ffprobe?: string;
-}> {
-  if (cachedBinaryPaths) {
-    return cachedBinaryPaths;
-  }
+export async function resolveMediaBinaries(): Promise<MediaBinaries> {
+  const env = process.env;
+  const search = toolPath(env);
+  const key = JSON.stringify([search, env.FFMPEG_PATH, env.FFPROBE_PATH]);
+  if (cachedBinaryPaths?.key === key) return cachedBinaryPaths.paths;
   const windows = process.platform === 'win32';
   const ext = windows ? '.exe' : '';
   const standardDirs = windows ? [] : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
@@ -214,13 +217,13 @@ export async function resolveMediaBinaries(): Promise<{
     ...(import.meta.url.endsWith('.mjs') ? [path.join(REPO_ROOT, 'media', name + ext)] : []),
     sibling,
     ...standardDirs.map(dir => path.join(dir, name)),
-    ...pathCandidates([name + ext]),
+    ...pathCandidates([name + ext], search),
   ];
-  const ffmpeg = await findExecutable([process.env.FFMPEG_PATH, ...candidates('ffmpeg')]);
+  const ffmpeg = await findExecutable([env.FFMPEG_PATH, ...candidates('ffmpeg')]);
   const sibling = ffmpeg && path.join(path.dirname(ffmpeg), 'ffprobe' + ext);
-  const ffprobe = await findExecutable([process.env.FFPROBE_PATH, ...candidates('ffprobe', sibling)]);
-  cachedBinaryPaths = { ffmpeg, ffprobe };
-  return cachedBinaryPaths;
+  const ffprobe = await findExecutable([env.FFPROBE_PATH, ...candidates('ffprobe', sibling)]);
+  cachedBinaryPaths = { key, paths: { ffmpeg, ffprobe } };
+  return cachedBinaryPaths.paths;
 }
 
 export async function getMediaToolStatus(): Promise<MediaToolStatus> {
@@ -357,47 +360,6 @@ export async function videoEncoderArgs(ffmpeg: string, width: number, height: nu
   return ['-c:v', encoder, '-b:v', String(bitrate)];
 }
 
-// Homebrew's minimal FFmpeg has neither libass nor drawtext. Use the system
-// AppKit bridge to rasterize each caption once, without requiring Xcode or npm
-// native modules. Only JSON data crosses into this fixed program.
-const renderCaptions = String.raw`
-ObjC.import('AppKit')
-function run() {
-  const data = $.NSString.stringWithContentsOfFileEncodingError('captions.json', $.NSUTF8StringEncoding, $())
-  const { width, height, size, texts, arm64 } = JSON.parse(ObjC.unwrap(data))
-  const style = $.NSMutableParagraphStyle.alloc.init
-  // The JXA bridge exposes the Intel enum value (2) even on arm64 (1).
-  style.alignment = arm64 ? 1 : 2
-  const attrs = $.NSMutableDictionary.alloc.init
-  attrs.setObjectForKey($.NSFont.fontWithNameSize('PingFangSC-Semibold', size), $.NSFontAttributeName)
-  attrs.setObjectForKey(style, $.NSParagraphStyleAttributeName)
-  attrs.setObjectForKey($.NSColor.whiteColor, $.NSForegroundColorAttributeName)
-  attrs.setObjectForKey($.NSColor.blackColor, $.NSStrokeColorAttributeName)
-  const flags = $.NSStringDrawingUsesLineFragmentOrigin
-  const bounds = $.NSMakeSize(width * 0.9, 100000)
-  const heights = texts.map(text => Math.ceil($(text).boundingRectWithSizeOptionsAttributesContext(
-    bounds, flags, attrs, $()).size.height))
-  const pad = Math.ceil(size * 0.15)
-  const strip = Math.max.apply(null, heights) + 2 * pad
-  if (strip > height * 0.93) throw Error('Subtitle is too long for the frame. Split it into shorter cues.')
-  texts.forEach((text, i) => {
-    const bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
-      $(), width, strip, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)
-    $.NSGraphicsContext.saveGraphicsState
-    $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap))
-    const rect = $.NSMakeRect(width * 0.05, pad, bounds.width, heights[i])
-    // Stroke first, then fill so the outline cannot obscure small Chinese strokes.
-    attrs.setObjectForKey($(10), $.NSStrokeWidthAttributeName)
-    $(text).drawWithRectOptionsAttributesContext(rect, flags, attrs, $())
-    attrs.setObjectForKey($(0), $.NSStrokeWidthAttributeName)
-    $(text).drawWithRectOptionsAttributesContext(rect, flags, attrs, $())
-    $.NSGraphicsContext.restoreGraphicsState
-    const png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.alloc.init)
-    if (!png.writeToFileAtomically('caption-' + i + '.png', true)) throw Error('Cannot save subtitle image')
-  })
-}
-`;
-
 // Older libass builds cannot wrap CJK text without spaces. Balance the
 // lines and prefer a natural pause, without modifying the sidecar SRT.
 function wrapCaption(line: string, maxUnits: number) {
@@ -460,7 +422,7 @@ function limitSrtToVideo(srt: string, durationSec: number): string {
   }).join('\n\n');
 }
 
-function captionCues(srt: string, maxUnits: number) {
+function captionCues(srt: string, maxUnits: number, source?: SubtitleCue[]) {
   return srtBlocks(srt).map(({ lines, index, timing }) => {
     const text = lines.slice(index + 1)
       .map(line => wrapCaption(line.replace(/<\/?(?:i|b|u|font)\b[^>]*>/gi, '').trim(), maxUnits)).join('\n').trim();
@@ -468,7 +430,9 @@ function captionCues(srt: string, maxUnits: number) {
     const start = millis(timing[1]);
     const end = millis(timing[2]);
     if (!Number.isSafeInteger(end) || end <= start) throw new Error('Invalid SRT subtitle time');
-    return { start, end, text };
+    // SRT sequence numbers survive duration clipping, even for out-of-order cues.
+    const style = source?.[Number(lines[0]) - 1]?.style;
+    return { start, end, text, style };
   });
 }
 
@@ -478,42 +442,46 @@ function subtitleTimeline(cues: ReturnType<typeof captionCues>) {
   const times = [...new Set([0, ...cues.flatMap(c => [c.start, c.end])])].sort((a, b) => a - b);
   const ids = new Map<string, number>();
   const files = times.map((time, i) => {
-    const text = cues.filter(c => c.start <= time && time < c.end).map(c => c.text).join('\n');
+    const text = JSON.stringify(cues.filter(c => c.start <= time && time < c.end).map(({ text, style }) => ({ text, style })));
     if (!ids.has(text)) ids.set(text, ids.size);
     const duration = i + 1 < times.length ? 'duration ' + (times[i + 1] - time) / 1000 + '\n' : '';
     return `file caption-${ids.get(text)}.png\noption framerate 1000\n${duration}`;
   });
-  return { texts: [...ids.keys()], concat: files.join('') };
+  return { frames: [...ids.keys()].map(key => JSON.parse(key)), concat: files.join('') };
 }
 
 async function burnSubtitleVideo(
   ffmpeg: string, dir: string, input: string, output: string, srt: string,
-  width: number, height: number, videoArgs: string[], signal?: AbortSignal,
+  width: number, height: number, videoArgs: string[], signal?: AbortSignal, source?: SubtitleCue[],
 ) {
   const filters = await runFfmpeg(ffmpeg, ['-hide_banner', '-filters'], 15_000, signal);
   const size = Math.max(14, Math.round(Math.min(width, height) * 0.055));
-  const cues = captionCues(srt, Math.max(1, Math.floor(width * 0.85 / size)));
+  const cues = captionCues(srt, Math.max(1, Math.floor(width * 0.85 / size)), source?.filter(cue => cue.text?.trim()));
   const args = ['-y', '-i', input];
-  if (/\bsubtitles\s+V->V/.test(filters)) {
+  const font = process.platform === 'darwin' ? 'PingFang SC' : process.platform === 'win32' ? 'Microsoft YaHei' : 'Noto Sans CJK SC';
+  const libass = /\bsubtitles\s+V->V/.test(filters);
+  if (libass && cues.some(cue => cue.style)) {
+    await writeFile(path.join(dir, 'editor.ass'), editorAss(cues, width, height, size, font));
+    args.push('-vf', 'subtitles=filename=editor.ass', '-map', '0:v:0');
+  } else if (libass) {
     // SRT uses a 288-unit ASS canvas. Keep the path relative to the private
     // working directory so filenames never enter the filter expression.
     const wrapped = cues.map(({ start, end, text }, index) =>
       `${index + 1}\n${formatSrtTimestamp(start / 1000)} --> ${formatSrtTimestamp(end / 1000)}\n${text}\n`).join('\n');
     await writeFile(path.join(dir, 'burn.srt'), wrapped);
-    const font = process.platform === 'darwin' ? 'PingFang SC' : process.platform === 'win32' ? 'Microsoft YaHei' : 'Noto Sans CJK SC';
     const fontSize = (size * 1.3 * 288 / height).toFixed(2);
     const outline = (size * 0.055 * 288 / height).toFixed(2);
     const style = `FontName=${font},FontSize=${fontSize},Bold=1,Alignment=2,MarginV=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=${outline},Shadow=0`;
     args.push('-vf', `subtitles=filename=burn.srt:force_style='${style}'`, '-map', '0:v:0');
   } else if (process.platform === 'darwin') {
-    const { texts, concat } = subtitleTimeline(cues);
+    const { frames, concat } = subtitleTimeline(cues);
     await Promise.all([
-      writeFile(path.join(dir, 'captions.json'), JSON.stringify({ width, height, size, texts, arm64: process.arch === 'arm64' })),
+      writeFile(path.join(dir, 'captions.json'), JSON.stringify({ width, height, size, frames, arm64: process.arch === 'arm64' })),
       writeFile(path.join(dir, 'captions.txt'), concat),
     ]);
     await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', renderCaptions], { cwd: dir, timeout: 60_000, signal });
     args.push('-f', 'concat', '-safe', '0', '-i', 'captions.txt',
-      '-filter_complex', '[0:v][1:v]overlay=x=0:y=H*0.93-h[v]', '-map', '[v]');
+      '-filter_complex', '[0:v][1:v]overlay=x=0:y=H*0.92-h[v]', '-map', '[v]');
   } else {
     throw new Error('Burning subtitles requires FFmpeg with the libass subtitles filter.');
   }
@@ -972,7 +940,8 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       }
       const subPath = path.join(tempDir, 'subtitled.mp4');
       if (options.burnSubtitles) {
-        await burnSubtitleVideo(ffmpeg, tempDir, currentVideoPath, subPath, resolvedSrt, width, height, videoArgs, options.signal);
+        await burnSubtitleVideo(ffmpeg, tempDir, currentVideoPath, subPath, resolvedSrt, width, height, videoArgs,
+          options.signal, options.subtitlesSrt?.trim() ? undefined : options.subtitles);
         currentVideoPath = subPath;
       } else {
         try {
@@ -1184,7 +1153,7 @@ export interface DetectRemakeShotsResult {
 
 // Reject playlists, concat scripts and network protocols before any untrusted
 // file is passed to a decoder. FFprobe sniffs contents independently of the suffix.
-const remakeFormats = {
+export const remakeFormats = {
   image: 'png_pipe,jpeg_pipe,webp_pipe',
   video: 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
   audio: 'mp3,wav,ogg,aac,flac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
@@ -1597,6 +1566,8 @@ export async function renderStillKenBurnsClip(
     'format=yuv420p',
   ].join(',');
 
+  const encoderArgs = await videoEncoderArgs(ffmpeg, width, height, fps);
+
   try {
     await runFfmpeg(ffmpeg, [
       '-y',
@@ -1618,12 +1589,7 @@ export async function renderStillKenBurnsClip(
       '0:v:0',
       '-map',
       '1:a:0',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'fast',
-      '-crf',
-      '20',
+      ...encoderArgs,
       '-pix_fmt',
       'yuv420p',
       '-c:a',
@@ -1663,12 +1629,7 @@ export async function renderStillKenBurnsClip(
       '0:v:0',
       '-map',
       '1:a:0',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'fast',
-      '-crf',
-      '20',
+      ...encoderArgs,
       '-pix_fmt',
       'yuv420p',
       '-c:a',

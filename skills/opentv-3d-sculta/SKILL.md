@@ -1,15 +1,15 @@
 ---
 name: opentv-3d-sculta
-description: Use when a coding agent needs deterministic, zero-GPU 3D white-box scenes, props, or architectural blocking via Sculta inside OpenDesign TV to lock spatial consistency across multi-shot AI video workflows (HappyWan, Magi2, MiniMax H3 Ref2VA).
+description: Use when a coding agent needs deterministic, zero-GPU 3D white-box scenes, props, or architectural blocking via Sculta inside OpenTV to lock spatial consistency across multi-shot AI video workflows (HappyWan, Magi2, MiniMax H3 Ref2VA).
 ---
 
-# OpenDesign TV 3D Spatial Blocking Skill (Sculta)
+# OpenTV 3D Spatial Blocking Skill (Sculta)
 
-Generate clean, watertight, multi-part 3D `.glb` assets and zero-GPU multi-angle studio PNGs in milliseconds using **Sculta** (`Sculta-Pipe`), then wire those views into OpenDesign TV's `ImageNode -> VideoNode` DAG so every camera angle obeys the exact same 3D geometry.
+Generate clean, watertight, multi-part 3D `.glb` assets and zero-GPU multi-angle studio PNGs in milliseconds using **Sculta** (`Sculta-Pipe`), then wire those views into OpenTV's `ImageNode -> VideoNode` DAG so every camera angle obeys the exact same 3D geometry.
 
-> **License boundary**: OpenDesign TV is Apache-2.0; `sculta-3d` is GPL-3.0. Always invoke Sculta strictly as an external subprocess (native `sculta` binary or `npx -y -p sculta-3d sculta` / `sculta-mcp`) — never bundle it into OpenDesign TV's `package.json`.
+> **License boundary**: OpenTV is Apache-2.0; `sculta-3d` is GPL-3.0. Always invoke Sculta strictly as an external subprocess (native `sculta` binary or `npx -y -p sculta-3d sculta` / `sculta-mcp`) — never bundle it into OpenTV's `package.json`.
 
-## 1. When to Use Sculta in OpenDesign TV
+## 1. When to Use Sculta in OpenTV
 
 Reach for Sculta **before** burning image/video tokens whenever a short drama or motion comic needs:
 - **Spatial consistency across reverse shots & coverage**: Build an interior room, alley, rooftop, or ancient pavilion once, then render `front`, `left`, `right`, `iso`, `top`, or `quad` views so doors, windows, furniture, and sightlines never teleport between cuts.
@@ -57,9 +57,9 @@ Always assign one of the 6 canonical slots via `| mat(...)` so white-box renders
 | `emissive` | Neon signs, light strips, energy rings | `mat("emissive", color=(0.15, 0.92, 1.0), emissive=(0.15, 0.92, 1.0), roughness=0.1)` |
 | `glass` | Windows, viewports, display domes | `mat("glass", color=(0.72, 0.88, 0.98), roughness=0.08, transmission=0.75)` |
 
-## 3. Calling OpenDesign TV MCP Tools (or Standalone Sculta MCP)
+## 3. Calling OpenTV MCP Tools (or Standalone Sculta MCP)
 
-### Preferred: Built-in OpenDesign TV MCP Tools
+### Preferred: Built-in OpenTV MCP Tools
 1. **`opentv_build_3d_sculta`**
    - Arguments: `projectId`, `name`, `code` (valid `Sculta-Pipe`), `unit` (`'m' | 'mm'`), `views` (`'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso'`), `strict` (default `true`), `drawBlueprint` (optional `.svg` 3-view blueprint), `canvasId`.
    - Outputs automatically saved & registered in the project:
@@ -72,12 +72,12 @@ Always assign one of the 6 canonical slots via `| mat(...)` so white-box renders
    - Re-renders additional camera angles from the saved 3D model without rebuilding geometry.
 
 ### Optional: External Sculta MCP Server
-If you want direct interactive CAD inspection (`spec`, `lint`, `features`) outside OpenDesign TV's wrappers, connect the external MCP server:
+If you want direct interactive CAD inspection (`spec`, `lint`, `features`) outside OpenTV's wrappers, connect the external MCP server:
 ```bash
 npx -y -p sculta-3d sculta mcp
 ```
 
-## 4. Wiring 3D Renders into OpenDesign TV's Video Pipeline
+## 4. Wiring 3D Renders into OpenTV's Video Pipeline
 
 Turn a 15ms 3D white-box build into consistent multi-shot video with minimal retries:
 

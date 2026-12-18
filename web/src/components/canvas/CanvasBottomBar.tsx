@@ -1,3 +1,4 @@
+import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useState } from 'react';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
@@ -7,6 +8,7 @@ import RiCursorLine from 'open-design-ui/icons/cursor-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiHand from 'open-design-ui/icons/hand';
 import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
@@ -75,20 +77,20 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     }
   };
 
-  const isZh = locale === 'zh-CN';
+  const copy = getInteractiveStudioCopy(locale).toolbar;
   const nodeCount = canvas?.nodes.length ?? 0;
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
   const currentIds = directorBranches ? [...directorBranches.current] : undefined;
   const workflowDisabledReason = currentIds?.length === 0
-    ? (isZh ? '未找到当前分镜，请重新拆解或手动选择节点' : 'Rebuild the shots or select nodes manually')
+    ? copy.noShots
     : workflowDisabledReasonFor(currentIds);
   const hasOtherBranches = Boolean(directorBranches?.other.size);
   const allDisabledReason = hasOtherBranches && runMenuOpen ? workflowDisabledReasonFor() : undefined;
   const runLabel = currentIds
-    ? (isZh ? `运行当前分镜 (${currentIds.length})` : `Run current shots (${currentIds.length})`)
-    : (isZh ? '运行全部' : 'Run All');
+    ? copy.runCurrent(currentIds.length)
+    : copy.runAll;
 
   const handleRun = (scope: WorkflowScope) => {
     const currentShots = 'nodeIds' in scope;
@@ -100,9 +102,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   };
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
-    { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <RiEqualizerLine size={13} /> },
-    { id: 'trackpad', label: isZh ? '触控板 (Mac)' : 'Trackpad (Mac)', icon: <RiMacbookLine size={13} /> },
-    { id: 'mouse', label: isZh ? '鼠标 (Win)' : 'Mouse (Win)', icon: <RiMouseLine size={13} /> },
+    { id: 'auto', label: copy.auto, icon: <RiEqualizerLine size={13} /> },
+    { id: 'trackpad', label: copy.trackpad, icon: <RiMacbookLine size={13} /> },
+    { id: 'mouse', label: copy.mouse, icon: <RiMouseLine size={13} /> },
   ];
 
   const anyMenuOpen = inputMenuOpen || viewMenuOpen || zoomMenuOpen || runMenuOpen;
@@ -113,6 +115,12 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       className="otv-canvas-bottom-bar nowheel"
       style={anyMenuOpen ? { zIndex: 85 } : undefined}
     >
+      {nodeCount > 0 && workflowDisabledReason && !isWorkflowRunning && !anyMenuOpen && (
+        <div id="canvas-run-reason" role="status" className="otv-icon-tooltip"
+          style={{ position: 'absolute', bottom: '100%', right: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+          {workflowDisabledReason}
+        </div>
+      )}
       <div className="otv-canvas-bottom-bar-track">
       <Button
         type="button"
@@ -120,8 +128,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         className="otv-editor-toggle"
         size="xs"
         icon={<RiCursorLine size={14} aria-hidden="true" />}
-        title={isZh ? '选择工具 (V)' : 'Select (V)'}
-        aria-label={isZh ? '选择工具' : 'Select'}
+        title={copy.selectTitle}
+        aria-label={copy.select}
         aria-pressed={activeTool === 'select'}
         onClick={() => {
           trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'select' });
@@ -134,8 +142,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         className="otv-editor-toggle"
         size="xs"
         icon={<RiHand size={14} aria-hidden="true" />}
-        title={isZh ? '抓手平移 (H / 按住空格)' : 'Pan (H / Hold Space)'}
-        aria-label={isZh ? '抓手平移' : 'Pan'}
+        title={copy.panTitle}
+        aria-label={copy.pan}
         aria-pressed={activeTool === 'pan'}
         onClick={() => {
           trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'pan' });
@@ -163,7 +171,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               size="xs"
               icon={<RiEqualizerLine size={14} aria-hidden="true" />}
               className="otv-editor-toggle"
-              aria-label={isZh ? '操作方式' : 'Input Device'}
+              aria-label={copy.inputDevice}
               data-testid="canvas-input-mode-btn"
             />
           }
@@ -187,7 +195,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             className="otv-subtle"
             style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600, padding: 'var(--od-space-4) var(--od-space-6)' }}
           >
-            {isZh ? '操作方式' : 'Input Device'}
+            {copy.inputDevice}
           </div>
           {inputModes.map((item) => (
             <Button
@@ -214,7 +222,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
 
       <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
 
-      {/* View Switcher Popover (节点画布 <-> 故事板) */}
+      {/* Workspace view switcher */}
       <Popover
         open={viewMenuOpen}
         onOpenChange={(open) => {
@@ -233,16 +241,18 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               variant="ghost"
               size="xs"
               className="otv-bar-icon-trigger otv-editor-toggle"
-              title={viewMode === 'storyboard' ? (isZh ? '当前：故事板视图（点击切换）' : 'Storyboard View') : isZh ? '当前：节点画布（点击切换）' : 'Node Canvas'}
-              aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+              title={copy.titles[viewMode]}
+              aria-label={copy.labels[viewMode]}
             >
               {viewMode === 'storyboard' ? (
                 <RiClapperboardLine size={14} aria-hidden="true" />
+              ) : viewMode === 'interactive' ? (
+                <RiGitBranchLine size={14} aria-hidden="true" />
               ) : (
                 <RiFlowChart size={14} aria-hidden="true" />
               )}
               <span className="otv-bar-view-label otv-sr-only">
-                {viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+                {copy.labels[viewMode]}
               </span>
             </Button>
           }
@@ -270,7 +280,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
               <RiFlowChart size={14} aria-hidden="true" />
-              {isZh ? '节点画布' : 'Node Canvas'}
+              {copy.labels.canvas}
             </span>
             {viewMode === 'canvas' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
@@ -282,9 +292,22 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
               <RiClapperboardLine size={14} aria-hidden="true" />
-              {isZh ? '故事板' : 'Storyboard'}
+              {copy.labels.storyboard}
             </span>
             {viewMode === 'storyboard' && <RiCheckLine size={13} aria-hidden="true" />}
+          </Button>
+          <Button
+            type="button"
+            variant="plain"
+            className={cn('otv-mention-item', viewMode === 'interactive' && 'active')}
+            data-testid="switch-view-interactive"
+            onClick={() => handleSwitchViewMode('interactive')}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <RiGitBranchLine size={14} aria-hidden="true" />
+              {copy.labels.interactive}
+            </span>
+            {viewMode === 'interactive' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
         </PopoverContent>
       </Popover>
@@ -349,11 +372,11 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}>
-              <span className="otv-subtle">{isZh ? '缩放比例' : 'Zoom'}</span>
+              <span className="otv-subtle">{copy.zoom}</span>
               <span style={{ fontFamily: 'var(--otv-font-mono)', fontWeight: 600 }}>{zoomPercent}%</span>
             </div>
             <Slider
-              label={isZh ? '画布缩放比例' : 'Canvas zoom'}
+              label={copy.canvasZoom}
               value={Math.min(200, Math.max(25, zoomPercent))}
               min={25}
               max={200}
@@ -395,7 +418,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
               <RiExpandDiagonalLine size={13} aria-hidden="true" />
-              <span>{isZh ? '适应画布画面' : 'Fit to Canvas'}</span>
+              <span>{copy.fit}</span>
             </span>
           </Button>
           <Button
@@ -411,7 +434,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
               <RiMap2Line size={13} aria-hidden="true" />
-              <span>{isZh ? '小地图导航' : 'MiniMap'}</span>
+              <span>{copy.minimap}</span>
             </span>
             {minimapVisible && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
@@ -436,12 +459,13 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             }
             onClick={() => handleRun(currentIds ? { nodeIds: currentIds } : { all: true })}
             aria-label={runLabel}
+            aria-describedby={workflowDisabledReason && !isWorkflowRunning && !anyMenuOpen ? 'canvas-run-reason' : undefined}
             title={workflowDisabledReason ?? (currentIds
-              ? (isZh ? '仅运行当前分镜，不重新拆解剧本' : 'Run current shots without rerunning the director.')
-              : (isZh ? '按顺序运行整条画布工作流' : 'Run canvas workflow'))}
+              ? copy.runCurrentHint
+              : copy.runAllHint)}
           >
             <span className="otv-bar-run-label">
-              {isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : runLabel}
+              {isWorkflowRunning ? copy.running : runLabel}
             </span>
           </Button>
           {hasOtherBranches && (
@@ -453,7 +477,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                     variant="secondary"
                     size="xs"
                     icon={<RiArrowDownSLine size={13} aria-hidden="true" />}
-                    aria-label={isZh ? '选择运行范围' : 'Choose run scope'}
+                    aria-label={copy.runScope}
                     data-testid="director-run-options"
                   />
                 }
@@ -468,9 +492,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 style={{ width: 248, padding: 'var(--od-space-10)' }}
               >
                 <p className="otv-subtle" style={{ margin: '0 0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}>
-                  {isZh
-                    ? '运行全部会同时执行其他分支，包括保留的旧稿，可能产生额外费用。'
-                    : 'Run All includes other branches and saved drafts. Additional charges may apply.'}
+                  {copy.runAllWarning}
                 </p>
                 <Button
                   type="button"
@@ -484,8 +506,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                     handleRun({ all: true });
                   }}
                 >
-                  {isZh ? `运行全部 (${nodeCount})` : `Run All (${nodeCount})`}
+                  {copy.runAllCount(nodeCount)}
                 </Button>
+                {allDisabledReason && <p className="otv-subtle" role="status">{allDisabledReason}</p>}
               </PopoverContent>
             </Popover>
           )}

@@ -17,22 +17,45 @@
   outline: none;
 }
 
-.otv-confirm-header-title {
-  display: flex;
-  align-items: center;
-  gap: var(--od-space-8);
-  min-width: 0;
+.otv-modal.otv-confirm-dialog {
+  max-width: 360px;
 }
 
-.otv-confirm-icon-danger {
-  color: var(--otv-danger);
-  flex-shrink: 0;
+.otv-confirm-dialog form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.otv-confirm-dialog .otv-modal-header {
+  padding: var(--od-space-12) var(--od-space-16) var(--od-space-4);
+  border-bottom: 0;
+}
+
+.otv-confirm-dialog .otv-modal-title,
+.otv-confirm-dialog .otv-modal-body {
+  overflow-wrap: anywhere;
+}
+
+.otv-confirm-dialog .otv-modal-body {
+  padding: 0 var(--od-space-16);
+  scrollbar-gutter: auto;
+}
+
+.otv-confirm-dialog .otv-modal-footer {
+  padding: var(--od-space-12) var(--od-space-16) var(--od-space-16);
+  flex-wrap: wrap;
+  border-top: 0;
 }
 
 .otv-confirm-body {
   display: flex;
   flex-direction: column;
   gap: var(--od-space-12);
+}
+
+.otv-confirm-message {
+  white-space: pre-line;
 }
 
 .otv-confirm-description {

@@ -1,3 +1,4 @@
+import { GenerationTrace } from '../generation-tracking.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -101,62 +102,55 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
   try {
     report('正在补拍第 ' + shotNumber + ' 段，原片仍保留…');
     await check();
-    const genStartMs = Date.now();
-    let result;
+    const trace = new GenerationTrace(opts.tracker, {
+      workId: project.id,
+      chatId: opts.tracking?.chatId,
+      turnId: opts.tracking?.turnId,
+      nodeType: 'video',
+      caller: opts.tracking?.caller ?? 'ui',
+      runScope: 'workflow',
+      ctx: opts.tracking?.ctx,
+    });
+    const clip = clips[shotNumber - 1];
+    let result, candidate, probe;
+    let cost: number | undefined;
     try {
-      result = await providers.generateVideo({
+      result = await trace.run(() => providers.generateVideo({
         beforeDispatch: check, requiredProviderId: 'opendesign-account', providerId: 'opendesign-account',
         prompt, model, durationSec: data.durationSec, resolution: data.resolution ?? '720p',
         aspectRatio: data.aspectRatio ?? project.aspectRatio, generateAudio: true, negativePrompt: data.negativePrompt,
         mode: firstFramePath ? 'image-to-video' : 'text-to-video', nodeMode: data.mode, firstFramePath,
         referenceImagePaths: firstFramePath ? [firstFramePath] : [], signal, idempotencyKey: opts.key + ':retake:' + video.id,
+      }));
+      cost = result.costUsd ?? computeEstimatedCostUsd(model, { durationSec: data.durationSec });
+      trace.move('save');
+      if (cost > 0) await opts.bill(cost);
+      await check();
+      candidate = result.outputs[0];
+      if (!candidate || result.model !== model || result.providerId && result.providerId !== 'opendesign-account') {
+        trace.finish({ model, modelProvider: 'opendesign-account', estimatedCostUsd: cost, outcome: 'failure' });
+        return keep('failed');
+      }
+      clip.path = path.join(dir, 'candidate.mp4');
+      await writeFile(clip.path, candidate.buffer);
+      probe = await ffmpegMedia.probeMedia(clip.path);
+      trace.finish({
+        model, modelProvider: 'opendesign-account', estimatedCostUsd: cost,
+        outcome: probe.hasVideo && probe.durationSec ? 'success' : 'failure',
       });
     } catch (error) {
-      opts.tracker?.trackGenerationFinished({
-        workId: project.id,
-        chatId: opts.tracking?.chatId,
-        turnId: opts.tracking?.turnId,
-        nodeType: 'video',
-        model,
-        modelProvider: 'opendesign-account',
-        billingRoute: 'platform',
-        caller: opts.tracking?.caller ?? 'ui',
-        runScope: 'workflow',
-        durationMs: Date.now() - genStartMs,
-        outcome: signal.aborted ? 'cancelled' : 'failure',
-        error,
-        ctx: opts.tracking?.ctx,
+      trace.finish({
+        model, modelProvider: 'opendesign-account', estimatedCostUsd: cost,
+        outcome: signal.aborted ? 'cancelled' : 'failure', error,
       });
       throw error;
     }
-    const cost = result.costUsd ?? computeEstimatedCostUsd(model, { durationSec: data.durationSec });
-    opts.tracker?.trackGenerationFinished({
-      workId: project.id,
-      chatId: opts.tracking?.chatId,
-      turnId: opts.tracking?.turnId,
-      nodeType: 'video',
-      model: result.model || model,
-      modelProvider: result.providerId || 'opendesign-account',
-      billingRoute: 'platform',
-      caller: opts.tracking?.caller ?? 'ui',
-      runScope: 'workflow',
-      durationMs: Date.now() - genStartMs,
-      estimatedCostUsd: cost,
-      outcome: 'success',
-      ctx: opts.tracking?.ctx,
-    });
-    if (cost > 0) await opts.bill(cost);
-    await check();
-    const candidate = result.outputs[0];
-    if (!candidate || result.model !== model || result.providerId && result.providerId !== 'opendesign-account') return keep('failed');
-    const clip = clips[shotNumber - 1];
-    clip.path = path.join(dir, 'candidate.mp4');
-    await writeFile(clip.path, candidate.buffer);
-    const probe = await ffmpegMedia.probeMedia(clip.path);
     if (!probe.hasVideo || !probe.hasAudio || !probe.durationSec ||
         Math.abs(probe.durationSec - clip.durationSec) > 0.25) return keep('kept');
     report('正在审片，核对补拍前后衔接…');
-    const stitchStartMs = Date.now();
+    const finishExport = opts.tracker?.startExport({
+      workId: project.id, exportKind: 'video_stitch', caller: opts.tracking?.caller, ctx: opts.tracking?.ctx,
+    });
     const hasSubtitles = editor.data.burnSubtitles !== false;
     let stitched;
     try {
@@ -168,30 +162,9 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
           ? buildSrtFromShots(clips.map(c => sequence.entries.get(c.nodeId)!.shot), clips.map(c => c.durationSec))
           : undefined,
       });
-      opts.tracker?.trackExportFinished({
-        workId: project.id,
-        exportKind: 'video_stitch',
-        format: 'mp4',
-        caller: opts.tracking?.caller ?? 'ui',
-        durationMs: Date.now() - stitchStartMs,
-        outcome: 'success',
-        clipCount: clips.length,
-        hasSubtitles,
-        ctx: opts.tracking?.ctx,
-      });
+      finishExport?.({ outcome: 'success', clipCount: clips.length, hasSubtitles });
     } catch (error) {
-      opts.tracker?.trackExportFinished({
-        workId: project.id,
-        exportKind: 'video_stitch',
-        format: 'mp4',
-        caller: opts.tracking?.caller ?? 'ui',
-        durationMs: Date.now() - stitchStartMs,
-        outcome: signal.aborted ? 'cancelled' : 'failure',
-        clipCount: clips.length,
-        hasSubtitles,
-        error,
-        ctx: opts.tracking?.ctx,
-      });
+      finishExport?.({ outcome: signal.aborted ? 'cancelled' : 'failure', clipCount: clips.length, hasSubtitles, error });
       throw error;
     }
     const reviewVideo: NonNullable<ProviderGatewayLike['reviewVideo']> = input =>

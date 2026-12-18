@@ -1,3 +1,4 @@
+import { answerAppConfirmation } from './helpers/app-confirmation.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -413,8 +414,8 @@ test('OPEND-7137 Studio shows a creation receipt and previews only text, preserv
     await page.click('.otv-composer-settings-btn');
     await page.waitForSelector('[data-testid="agent-canvas-scope"]');
     assert.match(await page.$eval('[data-testid="agent-canvas-scope"]', item => item.textContent), /仅修改画布/);
-    page.once('dialog', prompt => void prompt.dismiss());
     await page.click('button[data-composer-mode="auto"]');
+    assert.match(await answerAppConfirmation(page, 'cancel'), /生成媒体/);
     assert.match(await page.$eval('[data-testid="agent-canvas-scope"]', item => item.textContent), /仅修改画布/);
     await page.click('.otv-composer-settings-btn');
     await page.click('[data-testid="preview-task"]');

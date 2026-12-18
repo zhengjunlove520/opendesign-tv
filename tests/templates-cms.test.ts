@@ -66,6 +66,31 @@ describe('OpenDesign TV Template CMS + Storage Guardrails', () => {
     assert.ok(templates.total >= 4, `Expected >= 4 starter templates, got ${templates.total}`);
   });
 
+  it('checks staged LFS rules against unchanged blobs in both directions, regardless of size', async () => {
+    const repo = await makeTempDir('opentv-lfs-');
+    const git = (...args: string[]) => execFileAsync('git', args, { cwd: repo });
+    await git('init', '-b', 'main');
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${sha256(Buffer.from('abc'))}\nsize 3\n`;
+    await writeFile(path.join(repo, 'small.glb'), 'abc');
+    await writeFile(path.join(repo, 'media.mp4'), pointer);
+    await git('add', 'small.glb', 'media.mp4');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'add fixtures');
+
+    const attrs = path.join(repo, '.gitattributes');
+    await writeFile(attrs, '*.glb filter=lfs -text\n');
+    await git('add', '.gitattributes');
+    await writeFile(attrs, '*.mp4 filter=lfs -text\n');
+    const { errors } = checkRepositoryStorage(repo);
+    assert.equal(errors.length, 2);
+    assert.ok(errors.some(error => /small\.glb: .*raw Git blob/.test(error)));
+    assert.ok(errors.some(error => /media\.mp4: LFS pointer missing filter=lfs/.test(error)));
+
+    await git('add', '.gitattributes');
+    const fixed = checkRepositoryStorage(repo);
+    assert.deepEqual(fixed.errors, []);
+    assert.equal(fixed.lfsFiles, 1);
+  });
+
   it('rejects >1 MiB ordinary Git blobs in checkRepositoryStorage', async () => {
     const repo = await makeTempDir('opentv-storage-guard-');
     await execFileAsync('git', ['init', '-b', 'main'], { cwd: repo });

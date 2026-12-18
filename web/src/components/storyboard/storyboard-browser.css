@@ -582,7 +582,8 @@
 }
 
 .otv-sb-thumb-box img,
-.otv-sb-video-thumb-box img {
+.otv-sb-video-thumb-box img,
+.otv-sb-video-thumb-box video {
   width: 100%;
   height: 100%;
   object-fit: cover;

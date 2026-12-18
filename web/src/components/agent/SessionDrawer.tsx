@@ -28,7 +28,7 @@ export interface SessionDrawerProps {
   activeCanvasId: string | null;
   activeSessionId: string;
   isZh: boolean;
-  isUnread: (task: Pick<AgentTaskSummary, 'id' | 'state' | 'lastTurnId'>) => boolean;
+  isUnread: (task: AgentTaskSummary) => boolean;
 }
 
 export const SessionDrawer: React.FC<SessionDrawerProps> = ({

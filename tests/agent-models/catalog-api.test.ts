@@ -48,15 +48,24 @@ if (process.argv.slice(2).join(' ') === '--profile headless --help') console.err
     assert.equal(response.status, 200);
     const { agents } = await response.json() as { agents: LocalAgentInfo[] };
     for (const id of [...ids, 'dsh']) {
+      const listedBeforeInspect = agents.find(a => a.id === id);
+      assert.ok(listedBeforeInspect, id);
+      if (id === 'dsh' && process.platform !== 'win32') {
+        assert.equal(listedBeforeInspect.installed, true);
+        assert.equal(listedBeforeInspect.probeState, 'unchecked');
+        assert.equal(listedBeforeInspect.auth, 'unknown');
+      }
       const inspected = await studio.app.request('/api/agents/' + id + '/inspect', { method: 'POST' });
       assert.equal(inspected.status, 200);
       const { agent } = await inspected.json() as { agent: LocalAgentInfo };
-      for (const entry of [agents.find(a => a.id === id), agent]) {
-        assert.ok(entry, id);
+      for (const entry of [listedBeforeInspect, agent]) {
         if (id === 'dsh') {
           if (process.platform !== 'win32') {
             assert.equal(entry.installed, true);
-            assert.equal(entry.auth, 'missing');
+            if (entry === agent) {
+              assert.equal(entry.auth, 'missing');
+              assert.equal(entry.probeState, 'auth_required');
+            }
           }
           assert.match(entry.loginHint!, /DEEPSEEK_API_KEY/);
           for (const model of ['default', 'deepseek-flash', 'deepseek-v4-pro', 'custom/current', 'custom/legacy']) {
@@ -69,6 +78,14 @@ if (process.argv.slice(2).join(' ') === '--profile headless --help') console.err
           assert.deepEqual(entry.modelItems, [{ id: model, label: model, source: 'cli' }]);
         }
       }
+    }
+    if (process.platform !== 'win32') {
+      const afterRes = await studio.app.request('/api/agents?refresh=true');
+      assert.equal(afterRes.status, 200);
+      const { agents: afterAgents } = await afterRes.json() as { agents: LocalAgentInfo[] };
+      const cachedDsh = afterAgents.find(a => a.id === 'dsh');
+      assert.equal(cachedDsh?.auth, 'missing');
+      assert.equal(cachedDsh?.probeState, 'auth_required');
     }
   } finally {
     await studio.close();

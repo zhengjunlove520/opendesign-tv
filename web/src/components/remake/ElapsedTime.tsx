@@ -1,3 +1,4 @@
+import { visibleInterval } from '@/utils/visibleInterval';
 import { useEffect, useState } from 'react';
 
 export function sourceClock(sec: number) {
@@ -8,9 +9,6 @@ export function sourceClock(sec: number) {
 export function ElapsedTime({ since }: { since?: number }) {
   const [mounted] = useState(Date.now);
   const [now, setNow] = useState(mounted);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  useEffect(() => visibleInterval(() => setNow(Date.now()), 1000), []);
   return <span role="timer" aria-live="off"> {sourceClock(Math.floor((now - (since || mounted)) / 1000))}</span>;
 }

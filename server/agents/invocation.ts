@@ -51,6 +51,18 @@ async function isFile(file: string): Promise<boolean> {
   }
 }
 
+// The packaged Windows app is a GUI binary, so a script run by it has no
+// console. Native CLIs it starts (codex.exe) then get a new visible console,
+// shown by Windows Terminal. Prefer the console node.exe the shim would use.
+async function windowsConsoleNode(): Promise<string | undefined> {
+  if (process.platform !== 'win32') return undefined;
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    const candidate = dir.trim() && path.isAbsolute(dir.trim()) ? path.join(dir.trim(), 'node.exe') : '';
+    if (candidate && await isFile(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 type CmdShimTarget = { kind: 'node' | 'exe'; target: string; nodeArgs: string[]; nodeBin?: string };
 
 async function resolveCmdShim(
@@ -129,9 +141,10 @@ export async function agentInvocation(
     : await resolveCmdShim(bin, await readFile(bin, 'utf8'));
   if (shim?.kind === 'node') {
     const electron = !shim.nodeBin && (process.versions.electron || process.env.ELECTRON_RUN_AS_NODE === '1');
+    const nodeBin = shim.nodeBin ?? (electron ? await windowsConsoleNode() : undefined);
     return {
-      bin: shim.nodeBin ?? process.execPath, args: [...shim.nodeArgs, shim.target, ...args],
-      ...(electron ? { spawnOptions: { env: { ELECTRON_RUN_AS_NODE: '1' } } } : {}),
+      bin: nodeBin ?? process.execPath, args: [...shim.nodeArgs, shim.target, ...args],
+      ...(electron && !nodeBin ? { spawnOptions: { env: { ELECTRON_RUN_AS_NODE: '1' } } } : {}),
     };
   }
   if (shim?.kind === 'exe') return { bin: shim.target, args };

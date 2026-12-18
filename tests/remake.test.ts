@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import { PassThrough } from 'node:stream';
@@ -18,6 +18,7 @@ import { exportProjectZip, importProjectZip } from '../server/projects/archive.t
 import { ProjectStore } from '../server/projects/store.ts';
 import { pickClosestDuration } from '../shared/model-capabilities.ts';
 import type { ImageGenerationRequest, ProviderService } from '../server/providers/store.ts';
+import { OpenTvTracker } from '../server/tracking.ts';
 import { registerRemakeRoutes } from '../server/remake/routes.ts';
 import { downloadVideo, MAX_UPLOAD_BYTES, resolvePublicUrl } from '../server/remake/url-ingest.ts';
 import { cyberChangan, neonRain } from '../web/src/data/standaloneExamplePreviews.ts';
@@ -61,7 +62,10 @@ async function fixture(t: TestContext) {
     generateAudio: async ({ prompt }: { prompt: string }) => { audio.push(prompt); return media(speech, 'audio/wav'); },
     generateText: async () => ({ content: '{"shots":[]}', estimatedCostUsd: 0 }),
   };
-  const service = registerRemakeRoutes(app, { store, providers: provider as unknown as ProviderService });
+  const tracker = new OpenTvTracker({ spmA: null });
+  const capture = t.mock.method(tracker, 'capture');
+  const finished = () => capture.mock.calls.filter(c => c.arguments[0] === 'generation_finished').map(c => c.arguments[1]!);
+  const service = registerRemakeRoutes(app, { store, tracker, providers: provider as unknown as ProviderService });
   const events: string[] = [];
   const unsubscribe = eventBus.subscribe(e => {
     if (e.type === 'job:progress') events.push(JSON.stringify(e.payload));
@@ -97,7 +101,7 @@ async function fixture(t: TestContext) {
     } while (Date.now() < deadline);
     throw new Error(`Expected ${status}, got ${JSON.stringify(session.job)}`);
   }
-  return { app, service, request, create, wait, store, root, provider, models, images, audio, events, videos: () => videos };
+  return { app, service, finished, request, create, wait, store, root, provider, models, images, audio, events, videos: () => videos };
 }
 
 test('URL validation rejects private, mixed DNS, mapped, link-local and non-HTTP destinations', async () => {
@@ -185,6 +189,36 @@ test('prompt locks one portrait, library copies it and portable canvas reference
   await symlink(path.join(dir, 'ref.png'), managed);
   await f.request(`library/${id}/image`, undefined, 404);
   assert.ok((await readFile(path.join(project.rootDir, state.actorPhotoUrl))).length);
+});
+
+test('Remake telemetry totals every pass and times saving the generated keyframe', async t => {
+  const f = await fixture(t);
+  const { projectId } = await f.create({ endSec: '2' });
+  const project = await f.store.getProject(projectId);
+  const file = path.join(project.rootDir, 'sessions/remake/remake.json');
+  const record = JSON.parse(await readFile(file, 'utf8'));
+  record.cast = [{ id: 'actor', photoUrl: record.shots[0].origFrameUrl }];
+  record.roles = Array.from({ length: 5 }, (_, i) => ({
+    id: 'role' + i, label: 'role' + i, cropUrl: record.shots[0].origFrameUrl, shotIndices: [0], replacementCastId: 'actor', occurrences: [],
+  }));
+  await writeFile(file, JSON.stringify(record));
+  f.provider.generateImage = async () => ({ ...media(image, 'image/png'), estimatedCostUsd: 0.1 });
+  await f.request('sessions/' + projectId + '/keyframes', {}, 202);
+  await f.wait(projectId, 'completed');
+  const events = f.finished();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].estimated_cost_usd, 0.2);
+  assert.ok(Number(events[0].t5_ms) > 0);
+});
+
+test('Remake telemetry reports paid invalid keyframes and portraits as failures', async t => {
+  const f = await fixture(t);
+  const { projectId } = await f.create({ endSec: '2' });
+  f.provider.generateImage = async () => ({ ...media(Buffer.alloc(0), 'image/png'), estimatedCostUsd: 0.1 });
+  await f.request('sessions/' + projectId + '/keyframes', {}, 202);
+  await f.wait(projectId, 'error');
+  await assert.rejects(f.service.generateCast({ description: 'A detective', imageModel: 'test-image' }));
+  assert.deepEqual(f.finished().map(e => [e.outcome, e.estimated_cost_usd]), [['failure', 0.1], ['failure', 0.1]]);
 });
 
 test('failed keyframes and videos remain errors with no fallback or private diagnostics', async t => {

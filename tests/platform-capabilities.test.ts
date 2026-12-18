@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { parseOpenDesignWorkspacesPayload } from '../server/providers/opendesign.ts';
+import { safeAuthorizationUrl } from '../shared/account-login.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
@@ -28,6 +29,16 @@ function data<T>(result: HostInvokeResult<T>) {
   assert.ok(result.ok);
   return result.data;
 }
+
+test('browser sign-in accepts only trusted HTTPS authorization links without credentials', () => {
+  const valid = 'https://open-design.ai/cloud/cli/activate?code=sample';
+  assert.equal(safeAuthorizationUrl(valid), valid);
+  for (const value of [
+    'javascript:alert(1)', 'file:///etc/hosts', 'https://open-design.ai.example.org/',
+    'http://open-design.ai/', 'https://open-design.ai:8443/', 'https://user:pass@open-design.ai/',
+    valid + '#fragment', valid + '&access_token=sample', valid + '&api%5Fkey=sample', null, {},
+  ]) assert.equal(safeAuthorizationUrl(value), undefined);
+});
 
 test('standalone maps the v1 actions without a second account probe or a fabricated balance', async () => {
   const requests: unknown[] = [];
@@ -281,7 +292,11 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(state().models[0].id, cloud.id);
 
   await state().loginOpenDesign();
-  await state().logoutOpenDesign();
+  assert.equal(state().loginNotice, 'pending');
+  const logout = state().logoutOpenDesign();
+  assert.equal(state().loginNotice, undefined);
+  await logout;
+  assert.equal(state().loginNotice, undefined);
   const count = calls.length;
   await timers.shift()!();
   assert.equal(calls.length, count);
@@ -698,4 +713,67 @@ test('OPEND-7238: checkout checks stop on fulfillment, scope change, supersessio
   await timers.shift()!();
   assert.equal(state().accountStatus.billing.balanceUsd, 13);
   assert.equal(timers.length, 0);
+});
+
+test('standalone distinguishes automatic, user and hidden catalog refreshes', async t => {
+  const { store } = await storeFixture(t);
+  const modes: Array<string | null> = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    modes.push(new Headers(init.headers).get('X-OpenTV-Catalog-Retry'));
+    return Response.json({ models: [byok] });
+  });
+  const { refreshModels } = store.useAppStore.getState();
+  await refreshModels({ refresh: true });
+  await refreshModels({ refresh: true, manual: true });
+  Object.defineProperty(document, 'hidden', { value: true });
+  await refreshModels({ refresh: true });
+  assert.deepEqual(modes, ['automatic', 'manual', 'background']);
+});
+
+test('late account bootstrap cannot restore telemetry after a local opt-out', async t => {
+  const { vite, store, apiUrl } = await storeFixture(t);
+  const tracking = await vite.ssrLoadModule('/src/tracking/tracert.ts');
+  const textContent = JSON.stringify({
+    enabled: true, tracert: { spmA: 99, environment: 'test', endpoint: 'http://127.0.0.1:9/events' },
+  });
+  Object.assign(document, { getElementById: () => ({ textContent }) });
+  tracking.registerTrackingLoader(async () => { throw new Error('SDK disabled in this fixture'); });
+  const pending = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith(apiUrl('/account/status'))) {
+      await pending.promise;
+      return Response.json({ account: signedOut });
+    }
+    if (url === apiUrl('/settings')) return Response.json({ settings: { telemetryEnabled: init.method !== 'PATCH' } });
+    return Response.json({ providers: [], projects: [], agents: [], tasks: [], templates: [], models: [] });
+  });
+  const state = store.useAppStore.getState;
+  const complete = state().bootstrap();
+  await state().bootstrap('local');
+  assert.equal(state().userSettings.telemetryEnabled, true);
+  assert.ok(await state().updateUserSettings({ telemetryEnabled: false }));
+  assert.equal(state().userSettings.telemetryEnabled, false);
+  pending.resolve();
+  await complete;
+  assert.equal(tracking.getTrackingRuntimeStatus().configured, true);
+  assert.equal(tracking.getTrackingRuntimeStatus().active, false);
+});
+
+test('cold CLI sessions retain their own model when automatic discovery is disabled', async t => {
+  const { store, useAgentTextModels } = await storeFixture(t);
+  t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
+  store.useAppStore.setState({
+    runtimeConfig: { ...store.useAppStore.getState().runtimeConfig, killSwitches: { localAgentsAutoDetect: false } },
+    localAgents: [], userSettings: { defaultAgent: { agentId: 'codex', modelId: 'saved' } },
+  });
+  function model(agentId: string, selected?: string) {
+    function Probe() {
+      return useAgentTextModels(agentId, selected, undefined, 'session').selectedModelId;
+    }
+    return renderToStaticMarkup(React.createElement(Probe));
+  }
+  assert.equal(model('claude', 'bound-claude'), 'bound-claude');
+  assert.equal(model('codex', 'bound-codex'), 'bound-codex');
+  assert.equal(model('codex', 'default'), 'saved');
+  assert.equal(model('claude'), '');
 });

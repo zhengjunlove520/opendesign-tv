@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -136,7 +137,7 @@ for (const via of ['native', 'MCP', 'Studio turn']) {
     const session = await agentRuntime.createSession(args.projectId, { canvasId: args.canvasId, mode: 'auto' });
     const check = (reason: unknown, message: string) => {
       assert.equal(reason, 'media_input_cross_project');
-      assert.match(message, /OpenDesign TV/);
+      assert.ok(message.includes(BRAND.displayName));
       assert.match(message, /跨项目.*复制到当前项目/);
       assert.match(message, /another project.*copy.*current project/i);
       assert.doesNotMatch(message, /损坏|corrupt/i);

@@ -8,6 +8,10 @@ export function updateChannel(env) {
   return channel;
 }
 
+export function signedConfigChannel(env) {
+  return updateChannel(env) === 'test' || env.OPENTV_API_ENV === 'test' ? 'test' : 'stable';
+}
+
 // Run on the disposable candidate checkout before packaging. Electron-builder
 // derives the shared pending-update cache directory from the package name.
 export function configureTestChannel(directory) {

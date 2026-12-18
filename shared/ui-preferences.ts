@@ -14,6 +14,7 @@ export interface PersistedUiPreferences {
 
 export type UiPreferenceKey = keyof PersistedUiPreferences;
 export type UiPreferenceSource = 'explicit' | 'migrated';
+export type UiPreferenceWriteSource = UiPreferenceSource | 'initial-locale' | 'legacy-locale';
 export type UiPreferenceSources = Partial<Record<UiPreferenceKey, UiPreferenceSource>>;
 
 export interface BootstrappedUiPreferences {
@@ -33,16 +34,7 @@ export const UI_PREFERENCE_KEYS: readonly UiPreferenceKey[] = [
   'drawerPinned',
 ] as const;
 
-export const LEGACY_STORAGE_PREFIXES = [
-  'opentv.',
-  'opentv_',
-  'opendesign.',
-  'opendesign_',
-  'opendesign-tv.',
-  'opendesign-tv_',
-  'od.opendesign.v1.',
-  'od.opendesign-tv.v1.',
-] as const;
+export { LEGACY_STORAGE_PREFIXES } from './brand.ts';
 
 export function parseUiThemeMode(raw: unknown): UiThemeMode | undefined {
   return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : undefined;

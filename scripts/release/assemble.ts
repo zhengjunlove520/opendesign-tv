@@ -3,7 +3,7 @@ import { copyFileSync, createReadStream, lstatSync, mkdirSync, readFileSync, rea
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { checkInstalledClients } from './compatibility.ts';
-import { plan, sha256, sums, versionOf } from './manifest.ts';
+import { plan, releaseArtifactPrefix, sha256, sums, versionOf } from './manifest.ts';
 
 type UpdateFile = { url: string; sha512: string; size: number };
 type Update = { version: string; files: UpdateFile[]; path: string; sha512: string; releaseDate: string };
@@ -38,7 +38,7 @@ type Options = { tag: string; prerelease: boolean; dryRun: boolean };
 export async function assemble(source: string, output: string, { tag, prerelease, dryRun }: Options) {
   const version = versionOf(tag);
   if (!prerelease && version.includes('-')) throw new Error('Prerelease versions require the test channel');
-  const prefix = `OpenDesign-TV-${version}-`;
+  let candidatePrefix: string | undefined;
   // Keep the two latest-mac.yml files in their respective artifact directories until verified.
   const mac = new Map<string, Awaited<ReturnType<typeof checkUpdate>>>();
   const assets = new Map<string, string>();
@@ -74,10 +74,27 @@ export async function assemble(source: string, output: string, { tag, prerelease
       throw new Error('Missing candidate-update-channel.txt in ' + artifact);
     }
 
+    // The candidate may have been built before the workflow checkout changed
+    // brand. Require a single known name across all platforms and SBOMs.
+    const product = releaseArtifactPrefix([...files].map(name => ({ name })));
+    candidatePrefix ??= product;
+    if (candidatePrefix !== product) throw new Error('Expected a single known artifact prefix per candidate');
+    const prefix = `${product}-${version}-`;
+
     function add(name: string) {
       if (!files.delete(name)) throw new Error(`Missing ${name} in ${artifact}`);
       if (assets.has(name)) throw new Error(`Duplicate asset: ${name}`);
       assets.set(name, join(dir, name));
+    }
+
+    function addSbom(platform: string) {
+      const name = prefix + platform + '.cdx.json';
+      if (dryRun && !files.has(name)) return; // Historical dry runs predate SBOMs.
+      add(name);
+      const bom = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      if (bom.bomFormat !== 'CycloneDX' || bom.metadata?.component?.version !== version || !bom.components?.length) {
+        throw new Error(`Invalid SBOM: ${name}`);
+      }
     }
 
     if (files.delete('latest-mac.yml')) {
@@ -85,6 +102,7 @@ export async function assemble(source: string, output: string, { tag, prerelease
       if (arch !== 'x64' && arch !== 'arm64') throw new Error(`Unknown Mac architecture: ${artifact}`);
       const dmg = prefix + `mac-${arch}.dmg`;
       const zip = prefix + `mac-${arch}.zip`;
+      addSbom('mac-' + arch);
       add(dmg);
       add(zip);
       add(zip + '.blockmap');
@@ -95,6 +113,7 @@ export async function assemble(source: string, output: string, { tag, prerelease
       const name = linux ? 'latest-linux.yml' : 'latest.yml';
       const payload = prefix + (linux ? 'linux-x86_64.AppImage' : 'win-x64-setup.exe');
       add(name);
+      addSbom(linux ? 'linux-x64' : 'win-x64');
       add(payload);
       if (!linux || files.has(payload + '.blockmap')) add(payload + '.blockmap');
       await checkUpdate(dir, name, version, payload);

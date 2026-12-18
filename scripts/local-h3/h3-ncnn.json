@@ -1,0 +1,142 @@
+{
+  "repo": "nihui-szyl/h3-ncnn",
+  "revision": "61c41b418728c618d89d8626f706f0144a2c3c4c",
+  "release": {
+    "version": "20261210",
+    "darwin": {
+      "url": "https://github.com/nihui/h3-ncnn-vulkan/releases/download/20261210/h3-ncnn-vulkan-20261210-macos.zip",
+      "size": 20210388,
+      "sha256": "835d3038802797e759828048aa78ece864c529ecf4a513c83dc1995965da2487",
+      "binary": "h3-ncnn-vulkan-20261210-macos/h3-ncnn-vulkan"
+    },
+    "linux": {
+      "url": "https://github.com/nihui/h3-ncnn-vulkan/releases/download/20261210/h3-ncnn-vulkan-20261210-linux.zip",
+      "size": 13365273,
+      "sha256": "0d2da39cc8a236bc9fa3e11daabcbf75b4e1b4c78b9e68226ab0b3aaeaba36c3",
+      "binary": "h3-ncnn-vulkan-20261210-linux/h3-ncnn-vulkan"
+    },
+    "win32": {
+      "url": "https://github.com/nihui/h3-ncnn-vulkan/releases/download/20261210/h3-ncnn-vulkan-20261210-windows.zip",
+      "size": 13436180,
+      "sha256": "b07a631c081cdbe6197ca2a40c89b196e73b0e5aa0e322e7305a524b6bbaa2ff",
+      "binary": "h3-ncnn-vulkan-20261210-windows/h3-ncnn-vulkan.exe"
+    }
+  },
+  "files": [
+    {
+      "path": "h3/audio_vae/decoder.ncnn.bin",
+      "size": 261417816,
+      "sha256": "daeb9fe5af37aaae5a060758ebb3825ab7df7f718b56b23d2f2c7f21fe3d6f94"
+    },
+    {
+      "path": "h3/audio_vae/decoder.ncnn.param",
+      "size": 70145,
+      "sha256": "6bad3ea1c4a6f4618ecb34ba082717fe408370e1297e400902ed91a9fd551739"
+    },
+    {
+      "path": "h3/LICENSE",
+      "size": 17604,
+      "sha256": "59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44"
+    },
+    {
+      "path": "h3/NOTICE",
+      "size": 412,
+      "sha256": "76b021203f0bd929c12930f461d20f9e53e7b490b962e0327d4a8393137c02e1"
+    },
+    {
+      "path": "h3/processor/added_tokens.txt",
+      "size": 366,
+      "sha256": "82090cfc78050235bdcd1f08074f575a4ea3fe859828fad4a471d7cbca29e9ee"
+    },
+    {
+      "path": "h3/processor/merges.txt",
+      "size": 1671839,
+      "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+    },
+    {
+      "path": "h3/processor/vocab.txt",
+      "size": 1521492,
+      "sha256": "033a08072c87a3cc7eab955411c6089dd6b78554f245bc04671023f1eac772db"
+    },
+    {
+      "path": "h3/text_encoder/embedding.bin",
+      "size": 1555824644,
+      "sha256": "f91b189e100f815a03bc206c823d48c4d969e77097f8b917a7f1d21a665fa801"
+    },
+    {
+      "path": "h3/text_encoder/text_encoder.ncnn.bin",
+      "size": 48760884200,
+      "sha256": "1940aeadeae10bde05673611ceb822c40868bc0035f4eaf67ffd7f8c0644cdbd"
+    },
+    {
+      "path": "h3/text_encoder/text_encoder.ncnn.param",
+      "size": 87392,
+      "sha256": "646b4ca74bd0962b7afe9e8f08872f03a5b00fc40ed0245dcfeceff5426d8d3d"
+    },
+    {
+      "path": "h3/transformer/fl2va/fixed-build/modulations.ncnn.bin",
+      "size": 26142079912,
+      "sha256": "25f7078807288bb99a27c43fe0ff8b5466ea56eca452cf87427eb66e5da659bb"
+    },
+    {
+      "path": "h3/transformer/fl2va/fixed-build/modulations.ncnn.param",
+      "size": 6061,
+      "sha256": "7f5dee88da14d3a03bf5c3191c4913c151a45c0442caed59070d72518fd10d64"
+    },
+    {
+      "path": "h3/transformer/fl2va/fixed-modulations-bf16-steps50-none.bin",
+      "size": 940736283,
+      "sha256": "f80acc8f94ff2297cb692d14a8301f3f30d674bf14e479a726e6fd704f8dbdcf"
+    },
+    {
+      "path": "h3/transformer/fl2va/fixed-modulations-bf16-steps50-video.bin",
+      "size": 1415953179,
+      "sha256": "f91967170773b7abe0eab7b8740986262012db6e758a837c7fc258774a0d7432"
+    },
+    {
+      "path": "h3/transformer/fl2va/transformer-core.ncnn.bin",
+      "size": 40139518216,
+      "sha256": "5a799cccff0922834bbdb8672f3fcd02c849a46f592aa4a4459aeb6709acc726"
+    },
+    {
+      "path": "h3/transformer/fl2va/transformer-core.ncnn.param",
+      "size": 140279,
+      "sha256": "a083cb04983f0e54b9dd53d541cd9ae3bcb1d4bef3481a0e014b49db44f3ec07"
+    },
+    {
+      "path": "h3/vae/decoder.ncnn.bin",
+      "size": 9694134328,
+      "sha256": "a007a9bf0163a5c4e56df45045e8bf691fa5f3cfc669a0905588c6abf30a91bd"
+    },
+    {
+      "path": "h3/vae/decoder.ncnn.param",
+      "size": 83992,
+      "sha256": "5bc044c8816bce12936b368588f53c5b96c3a8f13cbe861d189345b99a11d848"
+    },
+    {
+      "path": "h3/vae/encoder_spatial.ncnn.bin",
+      "size": 242386952,
+      "sha256": "f77cc1af62e236645c341d28ac464d9d1c0ffa9078cd78779b9a9f50d8ff30a1"
+    },
+    {
+      "path": "h3/vae/encoder_spatial.ncnn.param",
+      "size": 13005,
+      "sha256": "2411d8cc3b7a431d1b6406fad17f0c329b129b4d33a495c028b713ede5bbf2b5"
+    },
+    {
+      "path": "h3/vision/vision_encoder.ncnn.bin",
+      "size": 1185534856,
+      "sha256": "a8e6308248851e190006e961be65ee4d2ab11f77125f4d815c9dda80cc40da31"
+    },
+    {
+      "path": "h3/vision/vision_encoder.ncnn.param",
+      "size": 39716,
+      "sha256": "03b4e8f3b117a4ebeec6937175b0206f47a11545017779ee550a4b5ec309b99c"
+    },
+    {
+      "path": "h3/vision/vision_pos_embed.f32",
+      "size": 10616832,
+      "sha256": "3f63963f17a489aae08aa8a66a217e317737c5041300d4e3378b558b4f613b7a"
+    }
+  ]
+}

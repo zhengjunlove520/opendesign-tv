@@ -26,6 +26,10 @@ export interface ClientDiagnosticsPayload {
   errors: ClientDiagnosticErrorEntry[];
 }
 
+// A mounted product always uses the web shell and has no desktop diagnostics IPC.
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+
 const MAX_CLIENT_ERRORS = 50;
 const clientErrors: ClientDiagnosticErrorEntry[] = [];
 let globalInstalled = false;
@@ -53,6 +57,7 @@ export function recordClientDiagnosticError(input: {
   code?: unknown;
   routeTemplate?: string;
 }): void {
+  const routeFault = input.kind === 'route_boundary' ? faultSummary(input.error) : undefined;
   const errorName =
     input.error instanceof Error
       ? input.error.name || 'Error'
@@ -63,7 +68,7 @@ export function recordClientDiagnosticError(input: {
     ts: new Date().toISOString(),
     kind: input.kind,
     routeTemplate: input.routeTemplate ?? normalizeClientRoute(),
-    errorName,
+    errorName: routeFault?.name ?? errorName,
     ...(typeof input.status === 'number' && input.status >= 400 && input.status <= 599
       ? { status: input.status }
       : {}),
@@ -72,11 +77,11 @@ export function recordClientDiagnosticError(input: {
       : {}),
     ...(isChunkLoadError(input.error) ? { chunkFailed: true } : {}),
   };
-  if (input.kind !== 'api_error' && typeof window !== 'undefined') {
+  if (!mounted && input.kind !== 'api_error' && typeof window !== 'undefined') {
     try {
       const host = getHost();
       if (host.surface === 'desktop' && host.available(diagnostics)) {
-        void host.invoke(diagnostics, 'error', { reason: input.kind, fault: faultSummary(input.error) }).catch(() => {});
+        void host.invoke(diagnostics, 'error', { reason: input.kind, fault: routeFault ?? faultSummary(input.error) }).catch(() => {});
       }
     } catch { /* The host may still be bootstrapping. */ }
   }

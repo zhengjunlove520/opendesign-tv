@@ -1,0 +1,33 @@
+export const enExportTask = {
+  preparing: 'Preparing export…',
+  queued: 'Queued',
+  packing: 'Packaging',
+  encoding: 'Processing clips',
+  combining: 'Combining video and audio',
+  captions: 'Processing subtitles',
+  finalizing: 'Writing video',
+  background: 'Continue in background',
+  cancel: 'Cancel task',
+  retry: 'Retry with original settings',
+  bundle: 'Download bundle',
+  video: 'Download video',
+  locate: 'Locate node',
+  unavailable: 'Export result expired. Start a new export.',
+};
+
+export const zhExportTask = {
+  preparing: '准备导出…',
+  queued: '等待处理',
+  packing: '正在打包',
+  encoding: '正在处理片段',
+  combining: '正在合成音视频',
+  captions: '正在处理字幕',
+  finalizing: '正在写入成片',
+  background: '后台继续',
+  cancel: '取消任务',
+  retry: '按原参数重试',
+  bundle: '下载项目包',
+  video: '下载成片',
+  locate: '定位节点',
+  unavailable: '导出结果已失效，请重新导出。',
+};

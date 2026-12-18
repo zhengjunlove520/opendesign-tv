@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { nativeStrings, type NativeLocale } from './i18n.ts';
 import type { BrowserWindow, dialog } from 'electron';
 import type { startDiagnostics } from './observability.ts';
@@ -30,7 +31,7 @@ export function showRecoveryPage(
   const exportLabel = t.exportDiagnostics;
   const logsLabel = t.openLogs;
   const page = new Window({
-    parent, modal: true, width: 560, height: 360, title: 'OpenDesign TV', show: false,
+    parent, modal: true, width: 560, height: 360, title: BRAND.displayName, show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   recoveryContents.add(page.webContents);
@@ -48,14 +49,14 @@ export function showRecoveryPage(
       }
     } catch {
       if (!parent.isDestroyed() && !page.isDestroyed()) {
-        dialogs.showErrorBox('OpenDesign TV', t.actionFailed);
+        dialogs.showErrorBox(BRAND.displayName, t.actionFailed);
       }
     } finally {
       busy = false;
     }
   }
-  // Programmatic destroy() on successful recovery does not emit close.
-  page.once('close', () => page.once('closed', onDismiss));
+  // A renderer-initiated window.close() can skip the native 'close' event.
+  page.once('closed', onDismiss);
   page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   page.webContents.on('will-redirect', event => event.preventDefault());
   page.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -66,6 +67,8 @@ export function showRecoveryPage(
   // Never start another automatic reload loop if even the offline page fails.
   const fallback = async () => {
     if (parent.isDestroyed() || page.isDestroyed()) return;
+    // The native dialog takes over dismissal until the user chooses an action.
+    page.off('closed', onDismiss);
     page.destroy();
     const result = await dialogs.showMessageBox(parent, {
       type: 'info', message: title, detail: detail + '\n' + diagnostics.incidentId,
@@ -83,7 +86,7 @@ export function showRecoveryPage(
   const reason = incident.reason.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const html = `<!doctype html><html lang="${locale}"><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <title>OpenDesign TV</title><style>
+    <title>${BRAND.displayName}</title><style>
     body{color-scheme:light dark;font:15px/1.5 system-ui;margin:32px;color:CanvasText;background:Canvas}
     h1{font-size:23px}code{display:block;font-size:12px;opacity:.75;margin:20px 0 30px}
     a{display:inline-block;padding:8px 10px;margin:0 6px 6px 0;font-size:14px;text-decoration:none;border-radius:8px;color:inherit;border:1px solid GrayText}

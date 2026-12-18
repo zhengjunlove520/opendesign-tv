@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -13,6 +13,7 @@ import {
 } from '../shared/agent-utils.ts';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AgentSession } from '../shared/types.ts';
+import { DiagnosticsRecorder } from '../server/diagnostics.ts';
 import { emitEvent } from '../server/events.ts';
 import { createServer } from '../server/index.ts';
 import { loadLocalEnvOnce } from '../server/providers/store.ts';
@@ -61,6 +62,163 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  async function readFixture() {
+    const root = await makeTempDir('opentv-receipt-');
+    const server = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+      webDistDir: WEB_DIST_DIR, tracking: { spmA: null },
+    });
+    const { project } = await server.store.createProject({ name: 'History' });
+    const { url } = await server.listen(0, '127.0.0.1');
+    const seed = async (id: string, accountOwner?: string) => {
+      const session = await server.agentRuntime.createSession(project.id, { id, agentId: 'codex', title: id });
+      session.accountOwner = accountOwner;
+      session.messages = [{ id: id + '-reply', role: 'assistant', content: 'Done', createdAt: session.createdAt }];
+      session.lastTurnId = session.messages[0].id;
+      return server.agentRuntime.saveSession(session);
+    };
+    const endpoint = (id: string) => url + '/api/projects/' + project.id + '/agent/sessions/' + id;
+    return { server, project, url, seed, endpoint };
+  }
+
+  it('OPEND-7536: reject malformed read requests without a server error or revealing inaccessible sessions', async t => {
+    const { server, seed, endpoint } = await readFixture();
+    t.after(() => server.close());
+    const record = t.mock.method(DiagnosticsRecorder.prototype, 'record');
+    await seed('public');
+    await seed('private', 'another-account');
+    const post = (id: string, body: string) => fetch(endpoint(id) + '/read', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+    });
+    for (const body of ['', '{', 'null', '{}', '{"turnId":0}', '{"turnId":""}', '{"turnId":"  "}']) {
+      const response = await post('public', body);
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: 'Invalid turn' });
+    }
+    for (const id of ['private', 'missing', 'public']) {
+      const response = await post(id, JSON.stringify({ turnId: id === 'public' ? 'stale' : id + '-reply' }));
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { ok: false });
+    }
+    assert.equal(record.mock.calls.some(call => call.arguments[0].scope === 'server_error'), false);
+  });
+
+  it('OPEND-7536: GET, PATCH and metadata events retain only a matching receipt outside the transcript', async t => {
+    const { server, project, seed, endpoint } = await readFixture();
+    t.after(() => server.close());
+    const session = await seed('seen');
+    const { agentRuntime } = server;
+    assert.ok(await agentRuntime.markSessionRead(project.id, session.id, 'seen-reply'));
+    const events: AgentSession[] = [];
+    t.after(agentRuntime.subscribeSession(project.id, session.id, value => events.push(value)));
+    const patch = () => fetch(endpoint(session.id), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned: true }),
+    }).then(res => res.json());
+    assert.equal((await patch()).session.readTurnId, 'seen-reply');
+    assert.equal(events.at(-1)?.readTurnId, 'seen-reply');
+    assert.equal((await (await fetch(endpoint(session.id))).json()).session.readTurnId, 'seen-reply');
+    const root = await server.store.resolveProjectRoot(project.id);
+    const raw = await readFile(path.join(root, 'agent/sessions/seen.json'), 'utf8');
+    assert.equal(Object.hasOwn(JSON.parse(raw), 'readTurnId'), false);
+    session.messages.push({ id: 'next', role: 'user', content: 'Next', createdAt: session.createdAt });
+    await agentRuntime.saveSession(session);
+    assert.equal((await patch()).session.readTurnId, undefined);
+    assert.equal(events.at(-1)?.readTurnId, undefined);
+  });
+
+  it('OPEND-7536: migrate matching legacy reads and preserve them across metadata and other tabs', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires Chrome and web/dist');
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    const { server, seed, url, project, endpoint } = await readFixture();
+    t.after(() => server.close());
+    const history = await seed('legacy');
+    await seed('changed');
+    await seed('unknown');
+    const key = 'opentv.agent.readTurnIds.v1';
+    const empty = await server.store.createCanvas(project.id, { name: 'Empty' });
+    const route = url + '/projects/' + project.id + '/canvas/' + empty.id;
+    const old = await browser.newPage();
+    // Seed the old profile before the app loads, using Chromium's storage domain.
+    const storageId = { securityOrigin: new URL(url).origin, isLocalStorage: true };
+    const storage = async (tab: typeof old) => {
+      await tab.goto(url + '/api/agent/tasks');
+      const client = await tab.createCDPSession();
+      await client.send('DOMStorage.enable');
+      return client;
+    };
+    const legacy = await storage(old);
+    await legacy.send('DOMStorage.setDOMStorageItem', {
+      storageId, key, value: JSON.stringify({ legacy: 'legacy-reply', changed: 'previous-reply' }),
+    });
+    const migrated = old.waitForResponse(res => res.url() === endpoint('legacy') + '/read');
+    await old.goto(route, { waitUntil: 'domcontentloaded' });
+    assert.deepEqual(await (await migrated).json(), { ok: true });
+    assert.deepEqual((await server.agentRuntime.listAllTaskSummaries()).filter(task => task.readTurnId)
+      .map(task => task.id), ['legacy']);
+    await old.close();
+
+    const context = await browser.createBrowserContext();
+    const page = await context.newPage();
+    const fresh = await storage(page);
+    await fresh.send('DOMStorage.setDOMStorageItem', { storageId, key: 'opentv.locale', value: 'en-US' });
+    await page.goto(route, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.otv-unread-badge');
+    const { entries } = await fresh.send('DOMStorage.getDOMStorageItems', { storageId });
+    assert.ok(!entries.some(([name]) => name === key));
+    const count = () => page.$eval('.otv-unread-badge', el => el.textContent);
+    assert.equal(await count(), '2 unread');
+    await page.click('[data-testid="agent-session-trigger"]');
+    await page.locator('[data-testid="session-scope-all"]').click();
+    // Simulate a delayed metadata-only snapshot with no receipt, followed by a real storage event.
+    emitEvent({ type: 'agent:session', projectId: project.id, canvasId: history.canvasId,
+      payload: { session: { ...history, title: 'Renamed', updatedAt: new Date().toISOString() } } });
+    await page.waitForFunction(() => document.querySelector('.otv-session-drawer')?.textContent?.includes('Renamed'));
+    const other = await storage(await context.newPage());
+    await other.send('DOMStorage.setDOMStorageItem', {
+      storageId, key, value: JSON.stringify({ changed: 'changed-reply' }),
+    });
+    // Opening the writer tab backgrounds the reader, where animation frames can stop.
+    await page.waitForFunction(() => document.querySelector('.otv-unread-badge')?.textContent === '1 unread',
+      { polling: 'mutation', timeout: 5000 });
+    assert.equal(await count(), '1 unread');
+  });
+
+  it('OPEND-7536: read results survive a restart without reordering sessions or hiding a newer turn', async t => {
+    const root = await makeTempDir('opentv-read-');
+    const start = () => createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+    });
+    let server = await start();
+    t.after(() => server.close());
+    const { project } = await server.store.createProject({ name: 'Read cursor' });
+    const session = await server.agentRuntime.createSession(project.id, { agentId: 'codex' });
+    session.messages = [
+      { id: 'question', role: 'user', content: 'Hello', createdAt: session.createdAt },
+      { id: 'answer', role: 'assistant', content: 'Hi', createdAt: session.createdAt },
+    ];
+    session.lastTurnId = 'answer';
+    await server.agentRuntime.saveSession(session);
+    const summary = async () => (await server.agentRuntime.listAllTaskSummaries())[0];
+    assert.equal((await summary()).lastTurnId, 'answer');
+    const mark = (turn: string) => server.agentRuntime.markSessionRead(project.id, session.id, turn);
+    assert.equal(await mark('answer'), true);
+    await server.close();
+    server = await start();
+    const saved = await summary();
+    assert.equal(saved.readTurnId, 'answer');
+    assert.equal(saved.updatedAt, session.updatedAt);
+    session.messages.push({ id: 'next', role: 'user', content: 'Next', createdAt: session.createdAt });
+    await server.agentRuntime.saveSession(session);
+    assert.equal((await summary()).lastTurnId, 'next');
+    assert.equal((await summary()).readTurnId, undefined);
+    assert.equal(await mark('next'), true);
+    assert.equal(await mark('answer'), false);
+    assert.equal((await summary()).readTurnId, 'next');
   });
 
   it('shared SSOT helpers strictly isolate canvas sessions and confine legacy unbound sessions to canvas-1', () => {
@@ -652,6 +810,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       );
       await page.click('.otv-composer-settings-btn');
 
+      assert.equal(await page.$('.otv-unread-badge'), null);
       // 3. Emit an async SSE turn completion for Canvas 1 while viewing Canvas 2 -> MUST NOT leak into Canvas 2
       const updatedC1 = (await handle.agentRuntime.getSession(project.id, c1Session.id))!;
       const asyncMsgId = 'msg-c1-async-receipt';
@@ -685,8 +844,9 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         payload: { session: updatedC1 },
       });
 
-      // Give SSE a moment to arrive and process
-      await new Promise((r) => setTimeout(r, 400));
+      // OPEND-7536: only the background result should be unread, with a labeled count.
+      await page.waitForSelector('.otv-unread-badge', { timeout: 5_000 });
+      assert.equal(await page.$eval('.otv-unread-badge', badge => badge.textContent), '1 条未读');
       const c2AfterSse = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
       assert.ok(
         Boolean(await page.$('[data-testid="agent-empty-state"]')),

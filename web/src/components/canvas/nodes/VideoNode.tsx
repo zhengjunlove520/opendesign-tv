@@ -11,12 +11,17 @@ import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeVideoMode } from '@shared/node-validation';
+import { outstandingVideoOrder, videoOrderInputsChanged } from '@shared/video-order-inputs';
 import type { CanvasNodeData } from '@shared/types';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { GenerationModeIcon } from '../GenerationModeIcon';
-import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
-import { videoOrders } from '@/i18n/video-orders';
-import { useAppStore } from '@/store/useAppStore';
+import {
+  buildModeSwitchAutoModelToast,
+  findCurrentModelForNode,
+  resolveNodeModeSwitchPatch,
+} from '@/components/canvas/nodeModeSelection';
+import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import {
   formatShortModelName,
@@ -104,12 +109,24 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const updateNode = useAppStore((s) => s.updateNode);
   const selectNode = useAppStore((s) => s.selectNode);
+  const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
 
   const order = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
     o.canvasId === s.activeCanvasId && o.nodeId === id && o.waitTimedOut &&
     (o.status === 'pending' || o.status === 'succeeded')));
+  // An unconfirmed order for other settings: nothing was submitted for the current ones.
+  const switchedOrder = useAppStore(s => {
+    const project = s.getActiveProject();
+    if (!project || !s.activeCanvasId) return undefined;
+    const open = outstandingVideoOrder(project, s.activeCanvasId, id);
+    if (open?.status !== 'pending') return undefined;
+    const canvas = s.canvases[canvasKey(project.id, s.activeCanvasId)];
+    const node = canvas?.nodes.find(n => n.id === id);
+    return node && videoOrderInputsChanged(open, project, canvas, node) ? open : undefined;
+  });
   const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
+  const runNode = useAppStore(s => s.runNode);
   const [checking, setChecking] = useState(false);
   const copy = videoOrders[locale];
   const take = activeVisualTake(nodeData);
@@ -151,6 +168,12 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     }
   }, [videoUrl, fileDuration, syncNaturalDimensions, videoRef]);
 
+  const onLoadedMetadata = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    syncNaturalDimensions(e.currentTarget, videoUrl);
+    const d = e.currentTarget.duration;
+    if (Number.isFinite(d) && d > 0) setDuration(d);
+  };
+
   const activeNatural = naturalDims?.url === videoUrl ? naturalDims : null;
   const { width, cssAspect, mediaWidth, mediaHeight } = videoUrl
     ? resolveMediaStageLayout({
@@ -181,6 +204,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const applyQuickMode = (
     mode: 'image-to-video' | 'first-last-frame' | 'reference-to-video',
   ) => {
+    const previousModel = findCurrentModelForNode('video', nodeData, models);
     const patch = resolveNodeModeSwitchPatch({
       nodeType: 'video',
       nodeData,
@@ -191,6 +215,19 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       defaultModels,
     });
     updateNode(id, patch);
+    const autoSwitchToast = buildModeSwitchAutoModelToast({
+      nodeType: 'video',
+      modeId: patch.mode ?? mode,
+      previousModelId: nodeData.model,
+      previousModel,
+      nextModelId: patch.model,
+      nextProviderId: patch.providerId,
+      models,
+      isZh,
+    });
+    if (autoSwitchToast) {
+      pushToast(autoSwitchToast, 'info');
+    }
     selectNode(id);
   };
 
@@ -226,10 +263,36 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       eyebrowRight={eyebrowRight}
       layoutSignature={`${width}:${cssAspect}`}
     >
-      {order && nodeData.status !== 'running' && (
+      {switchedOrder && nodeData.status !== 'running' && nodeData.status !== 'queued' ? (
+        <div role="status" className="nodrag" data-testid="video-order-switched"
+          style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+          <div>{copy.switchedPending(switchedOrder.taskId)}</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)', marginTop: 'var(--od-space-8)' }}>
+            <Button type="button" size="sm" variant="secondary" disabled={checking}
+              data-testid="check-original-video-order"
+              onClick={async e => {
+                e.stopPropagation();
+                setChecking(true);
+                try { await recoverVideoOrder(switchedOrder.id); } finally { setChecking(false); }
+              }}>
+              {copy.checkOriginal}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={checking}
+              data-testid="confirm-new-video-order"
+              onClick={async e => {
+                e.stopPropagation();
+                setChecking(true);
+                try { await runNode(id, undefined, switchedOrder.id); } finally { setChecking(false); }
+              }}>
+              {copy.confirmNewOnce}
+            </Button>
+          </div>
+        </div>
+      ) : order && nodeData.status !== 'running' && (
         <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
-          <div>{order.status === 'pending' ? copy.timedOut : copy.ready}</div>
+          <div>{order.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
           <div className="otv-muted">{order.taskId}</div>
+          {order.supersededBy && <div className="otv-muted">{copy.superseded}</div>}
           <Button type="button" size="sm" variant="secondary" disabled={checking}
             data-testid="check-video-task"
             onClick={async e => {
@@ -258,15 +321,12 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               muted={muted}
               playsInline
               loop
-              onLoadedMetadata={(e) => {
-                syncNaturalDimensions(e.currentTarget, videoUrl);
-                const d = e.currentTarget.duration;
-                if (Number.isFinite(d) && d > 0) setDuration(d);
-              }}
+              onLoadedMetadata={onLoadedMetadata}
               onClick={togglePlay}
             />
           ) : (
-            <MediaThumbnail src={videoUrl} kind="video" onClick={togglePlay} />
+            // RecoverableMedia starts its timeout when this node mounts.
+            <MediaThumbnail src={videoUrl} kind="video" loading="eager" onLoadedMetadata={onLoadedMetadata} onClick={togglePlay} />
           )}
 
           {/* LibTV-style overlaid minimal transport bar */}

@@ -22,7 +22,7 @@ import workspacePanelsCss from '../components/canvas/workspace-panels.css?inline
 import { LeftToolRail } from '../components/drawers/LeftToolRail';
 import { buildWorkspacePath, parseWorkspacePath } from '../router/paths';
 import { trackUiClick } from '../tracking/tracert';
-import { useAppStore } from '../store/useAppStore';
+import { isCanvasDraftChecking, useAppStore } from '../store/useAppStore';
 import { formatUserError } from '../utils/errorDisplay';
 import { PortalContainer } from '../productRoot';
 import { isHostChromeMode } from '../utils/hostChrome';
@@ -90,6 +90,7 @@ export function WorkspaceLayout() {
   const navigate = useNavigate();
 
   const locale = useAppStore((s) => s.locale);
+  const checkingDraft = useAppStore(isCanvasDraftChecking);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const activeDrawer = useAppStore((s) => s.activeDrawer);
@@ -356,7 +357,7 @@ export function WorkspaceLayout() {
       ) {
         setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
         if (!canvasId && state.activeCanvasId) {
-          void navigate(buildWorkspacePath(projectId, viewMode, state.activeCanvasId), {
+          void navigate(`${buildWorkspacePath(projectId, viewMode, state.activeCanvasId)}${location.search}`, {
             replace: true,
           });
         }
@@ -382,7 +383,7 @@ export function WorkspaceLayout() {
         if (projRes.ok) {
           setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
           if (projRes.canvasId) {
-            void navigate(buildWorkspacePath(projectId, viewMode, projRes.canvasId), {
+            void navigate(`${buildWorkspacePath(projectId, viewMode, projRes.canvasId)}${location.search}`, {
               replace: true,
             });
           }
@@ -411,7 +412,7 @@ export function WorkspaceLayout() {
       setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
 
       if (res.canvasId && res.canvasId !== canvasId) {
-        void navigate(buildWorkspacePath(projectId, viewMode, res.canvasId), {
+        void navigate(`${buildWorkspacePath(projectId, viewMode, res.canvasId)}${location.search}`, {
           replace: true,
         });
       }
@@ -422,7 +423,7 @@ export function WorkspaceLayout() {
     return () => {
       cancelled = true;
     };
-  }, [projectId, canvasId, viewMode, openProject, openCanvas, syncWorkspaceView, navigate]);
+  }, [projectId, canvasId, viewMode, location.search, openProject, openCanvas, syncWorkspaceView, navigate]);
 
   // Valid index route `/projects/:projectId` redirects immediately via child <Outlet />
   if (parsed && parsed.viewMode === null) {
@@ -505,9 +506,10 @@ export function WorkspaceLayout() {
   return (
     <>
       <LazyStyle id="workspace-panels" css={workspacePanelsCss} />
-      <CanvasSubBar hostChrome={hostChrome} />
+      {viewMode !== 'interactive' && <CanvasSubBar hostChrome={hostChrome} inert={checkingDraft} />}
       <div
         ref={workspaceRef}
+        inert={checkingDraft}
         className="otv-workspace"
         style={workspaceStyle}
         data-agent-open={!hostChrome && agentDock !== 'closed' ? 'true' : 'false'}
@@ -515,10 +517,10 @@ export function WorkspaceLayout() {
         data-drawer-pinned={drawerPinned ? 'true' : 'false'}
         data-resizing={isResizing ? 'true' : undefined}
       >
-        {viewMode !== 'storyboard' && <LeftToolRail />}
+        {viewMode !== 'storyboard' && viewMode !== 'interactive' && <LeftToolRail />}
         <div className="otv-canvas-stage" data-agent-launcher={showAgentLauncher || undefined}>
           <LazyBoundary
-            variant={viewMode === 'storyboard' ? 'storyboard' : 'canvas'}
+            variant={viewMode === 'storyboard' || viewMode === 'interactive' ? 'storyboard' : 'canvas'}
             resetKey={`${projectId ?? ''}:${canvasId ?? ''}:${viewMode ?? ''}`}
             onGoHome={() => void navigate('/')}
           >

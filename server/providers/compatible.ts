@@ -1,3 +1,7 @@
+import { currentGeneration } from '../generation-tracking.ts';
+import { dispatcher, initializeCompatibleProxy, proxyOptions } from './compatible-proxy.ts';
+export { configureCompatibleProxy } from './compatible-proxy.ts';
+import type { CatalogQuery } from './catalog-query.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -32,13 +36,20 @@ function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Rec
   return headers;
 }
 
+async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
+  if (!proxyOptions) return fetch(url, init);
+  if (!dispatcher) initializeCompatibleProxy((await import('undici')).default);
+  const options = dispatcher ? { ...init, dispatcher } : init;
+  return fetch(url, options);
+}
+
 function requestCompatibleApi(
   opts: { baseUrl: string; apiKey?: string; signal?: AbortSignal },
   endpoint: string,
   body?: Record<string, unknown>,
 ): Promise<Response> {
   const timeout = AbortSignal.timeout(endpoint === '/models' ? 10_000 : 60_000);
-  return fetch(`${cleanBaseUrl(opts.baseUrl)}${endpoint}`, {
+  return compatibleFetch(`${cleanBaseUrl(opts.baseUrl)}${endpoint}`, {
     method: body ? 'POST' : 'GET',
     headers: compatHeaders(opts.apiKey, body ? { 'Content-Type': 'application/json' } : { Accept: 'application/json' }),
     body: body ? JSON.stringify(body) : undefined,
@@ -47,14 +58,99 @@ function requestCompatibleApi(
   });
 }
 
-export async function testCompatibleConnection(opts: {
+type CatalogRequest = {
+  providerId?: string;
   baseUrl: string;
   apiKey?: string;
   signal?: AbortSignal;
-}): Promise<ProviderTestResult> {
+  retry?: CatalogQuery['retry'];
+  forceRefresh?: boolean;
+  preview?: boolean;
+};
+
+const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
+
+type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string }> };
+type CatalogFlight = { waiters: number; request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
+const pending = new Map<string, CatalogFlight>();
+const failures = new Map<string, { count: number; retryAt: number }>();
+
+function catalogKey(opts: CatalogRequest) {
+  const hash = createHash('sha256').update(JSON.stringify([cleanBaseUrl(opts.baseUrl), opts.apiKey])).digest('hex');
+  return (opts.providerId ?? '') + ':' + hash;
+}
+
+function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefined {
+  const active = pending.get(key);
+  const manual = opts.forceRefresh === true && opts.retry === 'manual';
+  // No timer: only a new foreground lookup can spend a retry.
+  const failure = failures.get(key);
+  if (failure && !opts.preview && (!active || active.previewOnly) &&
+    (opts.retry === 'background' || (!manual && Date.now() < failure.retryAt))) {
+    return undefined;
+  }
+  if (active) {
+    active.previewOnly &&= !!opts.preview;
+    active.manual ||= manual;
+    return active;
+  }
+  // The shared fetch owns its timeout. Cancelling a waiter cannot abort
+  // the request for another caller or count as a provider outage.
+  let success = false;
+  const controller = new AbortController();
+  const request = requestCompatibleApi({ ...opts, signal: controller.signal }, '/models').then(async res => {
+    const json = res.ok ? await res.json().catch(() => null) : null;
+    const data = Array.isArray(json?.data) ? json.data : undefined;
+    controller.signal.throwIfAborted();
+    success = !!data;
+    return { status: res.status, ok: res.ok, data };
+  }).finally(() => {
+    // A configuration save may already have replaced this request.
+    if (pending.get(key) !== flight) return;
+    pending.delete(key);
+    if (success) failures.delete(key);
+    else if (!flight.previewOnly) {
+      // A later successful probe clears backoff without supplying a cached list.
+      for (const cached of compatibleModelsCache.keys()) {
+        if (cached.startsWith(key + ':')) compatibleModelsCache.delete(cached);
+      }
+      const count = flight.manual ? 1 : (failure?.count ?? 0) + 1;
+      failures.set(key, { count, retryAt: Date.now() + (retryDelays[count - 1] ?? Infinity) });
+    }
+  });
+  const flight: CatalogFlight = { waiters: 0, request, controller, previewOnly: !!opts.preview, manual };
+  pending.set(key, flight);
+  return flight;
+}
+
+async function catalogResponse(opts: CatalogRequest): Promise<CatalogResponse> {
+  const { signal } = opts;
+  signal?.throwIfAborted();
+  const key = catalogKey(opts);
+  const flight = readCatalog(key, opts);
+  if (!flight) return { status: 0, ok: false };
+  flight.waiters++;
+  if (!signal) return flight.request;
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => {
+    if (--flight.waiters === 0 && pending.get(key) === flight) {
+      pending.delete(key);
+      flight.controller.abort();
+    }
+    cancelled.reject(signal.reason);
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([flight.request, cancelled.promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+export async function testCompatibleConnection(opts: CatalogRequest): Promise<ProviderTestResult> {
   const startedAt = Date.now();
   try {
-    const res = await requestCompatibleApi(opts, '/models');
+    const res = await catalogResponse({ ...opts, preview: true });
     if (!res.ok) {
       return {
         ok: false,
@@ -62,8 +158,7 @@ export async function testCompatibleConnection(opts: {
         latencyMs: Date.now() - startedAt,
       };
     }
-    const json = (await res.json().catch(() => null)) as { data?: unknown[] } | null;
-    const count = Array.isArray(json?.data) ? json.data.length : undefined;
+    const count = res.data?.length;
     return {
       ok: true,
       message: count !== undefined ? `Connected (${count} models listed)` : 'Connected to OpenAI-compatible endpoint',
@@ -82,7 +177,16 @@ export async function testCompatibleConnection(opts: {
 
 const COMPATIBLE_MODELS_TTL_MS = 60_000;
 const compatibleModelsCache = new Map<string, { fetchedAt: number; models: ModelDescriptor[] }>();
-const compatibleModelsInFlight = new Map<string, Promise<ModelDescriptor[]>>();
+
+export function resetCompatibleFailures(providerId: string): void {
+  const matches = (key: string) => key.slice(0, key.lastIndexOf(':')) === providerId;
+  for (const key of failures.keys()) if (matches(key)) failures.delete(key);
+  for (const [key, flight] of pending) {
+    if (!matches(key)) continue;
+    pending.delete(key);
+    flight.controller.abort();
+  }
+}
 
 export function clearCompatibleModelsCache(providerId?: string): void {
   if (!providerId) {
@@ -143,90 +247,74 @@ function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor, base
   };
 }
 
-export async function listCompatibleModels(opts: {
+export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
-  baseUrl: string;
-  apiKey?: string;
   customModels?: ModelDescriptor[];
-  forceRefresh?: boolean;
-  preview?: boolean;
-  signal?: AbortSignal;
-  onCatalogFailure?: (error?: unknown) => void;
+  onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
-  const baseUrl = cleanBaseUrl(opts.baseUrl);
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
-  const cacheKey = `${opts.providerId}:${baseUrl}:${opts.apiKey ? opts.apiKey.slice(-6) : ''}:${customSig}`;
+  const key = catalogKey(opts);
+  // A probe can restore discovery before an aggregate cache entry expires.
+  const retryAt = () => failures.get(key)?.retryAt ?? 0;
+  const cacheKey = key + ':' + customSig;
   const now = Date.now();
   const useCache = !opts.preview && !opts.forceRefresh && !opts.signal;
   const cached = compatibleModelsCache.get(cacheKey);
-  if (useCache && cached && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
+  if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
     return cached.models;
   }
-  if (useCache) {
-    const inflight = compatibleModelsInFlight.get(cacheKey);
-    if (inflight) return inflight;
+  const results = new Map<string, ModelDescriptor>();
+  const ark = isArkProvider(opts.providerId, opts.baseUrl);
+  for (const custom of opts.customModels ?? []) {
+    results.set(custom.id, {
+      ...custom,
+      ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
+      ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom, opts.baseUrl)),
+      ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
+        arkVideoFeatures(custom.id, custom)),
+      providerId: opts.providerId,
+      providerKind: 'openai-compatible',
+    });
   }
 
-  const run = (async (): Promise<ModelDescriptor[]> => {
-    const results = new Map<string, ModelDescriptor>();
-    const ark = isArkProvider(opts.providerId, opts.baseUrl);
-    for (const custom of opts.customModels ?? []) {
-      results.set(custom.id, {
-        ...custom,
-        ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
-        ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom, baseUrl)),
-        ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
-          arkVideoFeatures(custom.id, custom)),
-        providerId: opts.providerId,
-        providerKind: 'openai-compatible',
-      });
-    }
-
-    try {
-      const res = await requestCompatibleApi(opts, '/models');
-      const json = res.ok ? (await res.json().catch(() => null)) as { data?: Array<{ id?: string; owned_by?: string }> } | null : null;
-      if (!Array.isArray(json?.data)) {
-        opts.onCatalogFailure?.();
-        return [...results.values()];
-      }
-      for (const row of json.data) {
-        const id = typeof row?.id === 'string' ? row.id.trim() : '';
-        if (!id || results.has(id)) continue;
-        const lower = id.toLowerCase();
-        const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
-        const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
-          ? 'audio'
-          : /dall-e|image|flux|sdxl|gpt-image|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
-            ? 'image'
-            : 'text';
-        results.set(id, {
-          id,
-          name: id,
-          displayName: id,
-          providerId: opts.providerId,
-          providerKind: 'openai-compatible',
-          modality,
-          categories: video?.supportedModes.map((mode) => mode.toUpperCase()) ??
-            [modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
-          ...(modality === 'audio' && speechFeatures(id, ark, undefined, baseUrl)),
-          ...(ark && modality === 'image' && arkImageFeatures(id)),
-          ...video,
-          costTier: 'standard',
-        });
-      }
-      const list = [...results.values()];
-      if (!opts.preview) compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
-      return list;
-    } catch (error) {
-      opts.onCatalogFailure?.(error);
+  try {
+    const { data } = await catalogResponse(opts);
+    if (!data) {
+      opts.onCatalogFailure?.(undefined, retryAt);
       return [...results.values()];
     }
-  })().finally(() => {
-    if (!opts.preview) compatibleModelsInFlight.delete(cacheKey);
-  });
-
-  if (!opts.preview) compatibleModelsInFlight.set(cacheKey, run);
-  return run;
+    for (const row of data) {
+      const id = typeof row?.id === 'string' ? row.id.trim() : '';
+      if (!id || results.has(id)) continue;
+      const lower = id.toLowerCase();
+      const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
+      const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
+        ? 'audio'
+        : /dall-e|image|flux|sdxl|gpt-image|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
+          ? 'image'
+          : 'text';
+      results.set(id, {
+        id,
+        name: id,
+        displayName: id,
+        providerId: opts.providerId,
+        providerKind: 'openai-compatible',
+        modality,
+        categories: video?.supportedModes.map((mode) => mode.toUpperCase()) ??
+          [modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
+        ...(modality === 'audio' && speechFeatures(id, ark, undefined, opts.baseUrl)),
+        ...(ark && modality === 'image' && arkImageFeatures(id)),
+        ...video,
+        costTier: 'standard',
+      });
+    }
+    const list = [...results.values()];
+    if (!opts.preview) compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
+    return list;
+  } catch (error) {
+    opts.onCatalogFailure?.(error, retryAt);
+    return [...results.values()];
+  }
 }
 
 export interface CompatibleTextOptions {
@@ -296,7 +384,12 @@ export function applyOpenCodeSession(url: URL, headers: Headers, conversationKey
   return isOpenCodeGo;
 }
 
-export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
+export function generateByokText(opts: CompatibleTextOptions) {
+  return generateCompatibleText(opts, compatibleFetch);
+}
+
+// Official Link shares the wire format, but keeps the native fetch transport.
+export async function generateCompatibleText(opts: CompatibleTextOptions, request: typeof compatibleFetch = fetch): Promise<AtlasTextResponse> {
   const useStream = Boolean(opts.stream || opts.onDelta);
   const url = appendTextPath(new URL(opts.baseUrl), 'chat/completions');
   const headers = new Headers(compatHeaders(opts.apiKey, {
@@ -305,7 +398,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
   }));
   const isOpenCodeGo = applyOpenCodeSession(url, headers, opts.conversationKey);
 
-  const response = await fetch(url, {
+  const response = await request(url, {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -321,6 +414,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
 
+  currentGeneration()?.textResponse(response.status);
   if (!response.ok) {
     if (opts.httpError) throw opts.httpError(response.status, await readErrorBody(response));
     const errText = await response.text().catch(() => '');
@@ -492,7 +586,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   }
   const images = await Promise.all(refs.map(input => arkImageInput(input)));
   const prompt = images.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
-  const res = await fetch(`${baseUrl}/images/generations`, {
+  const res = await compatibleFetch(`${baseUrl}/images/generations`, {
     method: 'POST',
     redirect: images.length ? 'error' : 'follow',
     headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
@@ -670,7 +764,7 @@ export async function generateCompatibleSpeech(opts: {
   }
   const voice = opts.voice?.trim();
   const format = opts.responseFormat?.trim() || 'mp3';
-  const res = await fetch(`${baseUrl}/audio/speech`, {
+  const res = await compatibleFetch(`${baseUrl}/audio/speech`, {
     method: 'POST',
     headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({

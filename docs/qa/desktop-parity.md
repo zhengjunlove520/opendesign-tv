@@ -1,4 +1,4 @@
-# OpenDesign TV 桌面发版验收清单
+# OpenTV 桌面发版验收清单
 
 每次[桌面发版](../releasing-desktop.md)都要核对同一提交的 macOS arm64、macOS x64 和 Windows x64 安装包。先核对 C01–C07 的运行证据，再补测各编号中未覆盖的部分，分别记录三种环境的结果。标有「预期不同」的行按各平台的标准判断。
 
@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | C01 | 查 `test:updates`、`test:tools`、`test:offline` 和 `test-offline.mjs --agents` 的结果及跳过项 | CI 模拟 Squirrel 就绪、菜单、退出与双应用名路径 | CI 模拟 NSIS 校验、通知去重、退出及安装标识。确认 Windows 专项确实在 Windows 执行 |
 | C02 | 在打包日志查 [sidecar](../../desktop/scripts/smoke-sidecar.cjs) 和 [pi](../../desktop/scripts/smoke-pi.cjs) 冒烟 | Helper 在空 PATH 加载服务、MCP 和 pi，使用随包 FFmpeg/ffprobe 解码样片、合成黑帧并把 VP8 WebM 转为 1280×706、24 fps 的 H.264 MP4 | 打包的 EXE 以 Node 模式通过相同检查，MP4 全片可解码 |
-| C03 | 核对签名步骤和产物，**预期不同** | 正式包通过 Developer ID、Helper 权限、公证及装订验证。DMG、ZIP、ZIP blockmap 和 `latest-mac.yml` 齐全 | 签名任务运行 [Verify-Installer.ps1](../../scripts/windows-signing/Verify-Installer.ps1)，静默安装后验所有 EXE/DLL。自有应用、工具、安装器和卸载器统一 Certum 证书与时间戳，第三方签名及哈希保留。setup.exe、blockmap 和 `latest.yml` 齐全 |
+| C03 | 核对签名步骤和产物，**预期不同** | 正式包通过 Developer ID、Helper 权限、公证及装订验证。DMG、ZIP、ZIP blockmap 和 `latest-mac.yml` 齐全 | 签名任务运行 [Verify-Installer.ps1](../../scripts/windows-signing/Verify-Installer.ps1)，静默安装后验所有 EXE/DLL。自有应用、工具、安装器和卸载器统一 Certum 证书，带 `signing.json` 所列服务的时间戳，第三方签名及哈希保留。setup.exe、blockmap 和 `latest.yml` 齐全 |
 | C04 | 核对更新载荷，**预期不同** | [签名 ZIP 冒烟](../../desktop/scripts/smoke-mac-update.mjs) 将同一载荷分别放到新旧应用名下，验签并在首次启动前通过对应 Helper 调用 `opentv_list_projects` | [更新测试](../../desktop/scripts/updates.test.mjs) 用模拟源验证安装器 SHA-512 和退出安装条件。真实安装由 C03 验证 |
 | C05 | [Playwright 桌面套件](../../desktop/e2e/README.md)，按平台核对 JUnit、HTML 和失败 trace | 额外验证应用菜单设置入口、关闭末窗后保留进程、派发 activate 后重建窗口 | 额外验证末窗关闭后退出。两端共测语言及重启、原生对话框参数、单实例、导入、保存保护、账号断网重试、MCP、媒体和 sidecar 清理 |
 | C06 | [安装脚本](../../desktop/e2e/install.mjs)，首装、覆盖、卸载后查项目和设置 | 挂载 DMG、拷贝到中文空格路径、推出后启动、退出后替换 | 中文空格安装及临时目录、运行中和退出后覆盖、检查快捷方式和卸载项、执行卸载器，查 nsis.jsonl |
@@ -31,18 +31,18 @@
 
 - **单测**包括 [desktop 脚本测试](../../desktop/scripts) 与 [离线测试](../../scripts/test-offline.mjs)，含模拟宿主、接口和浏览器测试。**打包**和**验签**分别指 C02、C03。
 - **浏览器**指可单独运行的 [网页测试](../../scripts/browser-e2e.mjs)。Linux 用同一套 C05 检查，另在无系统 FFmpeg 的主机验证缺失提示。
-- A04 的 Windows 专项由 Agent 工作流在匹配的主分支推送或手动运行时执行，普通 PR 的该工作流只跑 Linux。另查 [Windows PR 测试](https://github.com/nexu-io/opendesign-tv/pull/367) 是否已接入并实际执行 A04 和 M03。
+- A04 的 Windows 专项由 Agent 工作流在匹配的主分支推送或手动运行时执行，普通 PR 的该工作流只跑 Linux。另查 [Windows PR 测试](https://github.com/nexu-io/opentv/pull/367) 是否已接入并实际执行 A04 和 M03。
 
 ## 安装与首次启动 · 6 项
 
 | 编号 | 操作 | macOS | Windows | 局部覆盖 |
 | --- | --- | --- | --- | --- |
 | I01 | 用浏览器下载并核对发布校验值，打开安装包，**预期不同** | DMG 可挂载。Finder 拖入「应用程序」，首开通过 Gatekeeper，正常下载确认后能启动 | 检查 Authenticode 有效。在干净 Windows 11 上对安装器选「以管理员身份运行」，核对 UAC 已验证发布者与签名主体及 `WINDOWS_PUBLISHER` 匹配后取消。另记 SmartScreen 提示 | 验签、C07 |
-| I02 | 以普通用户全新安装并从系统入口启动，**预期不同** | 从「应用程序」打开，推出 DMG 后仍可启动，无重复安装提示 | NSIS 选当前用户，默认目录可写，完成无临时文件写入错误。桌面和开始菜单各一个 OpenDesign TV 快捷方式，指向 `OpenTV.exe` | 验签、C06 |
+| I02 | 以普通用户全新安装并从系统入口启动，**预期不同** | 从「应用程序」打开，推出 DMG 后仍可启动，无重复安装提示 | NSIS 选当前用户，默认目录可写，完成无临时文件写入错误。桌面和开始菜单各一个 OpenTV 快捷方式，指向 `OpenTV.exe` | 验签、C06 |
 | I03 | 不装系统 Node 或 FFmpeg，冷启动后再启动一次 | 首页可操作，无持续白屏，原窗口聚焦，只有一个主实例和一个回环服务 | 两个快捷方式打开同一实例，首页和本地媒体工具可用，服务仅监听回环 | 打包、C05 |
 | I04 | 换到实际主目录含中文或空格的用户，用含空格的临时目录，重做安装、新建和导出 | 应用、用户目录和素材路径完整，成片可重开 | 再选含中文和空格的安装路径，检查 `%TEMP%` 解包、启动及成片，无截断或乱码 | 单测、打包、C06 |
 | I05 | 分别在旧版退出和运行时覆盖安装，确认关闭后核对基线，**预期不同** | Finder 提示占用时先退出再替换。旧名安装先将新副本改成原名再替换，避免并存两份。项目和设置保留 | NSIS 识别旧版，运行时可确认关闭。沿用原目录、卸载标识和 `%APPDATA%\OpenTV`，旧快捷方式替换，应用列表仅一项，项目和设置保留 | 单测、C06、C07 |
-| I06 | 退出后同版本重装，检查系统显示名和通知来源，**预期不同** | Finder 替换同版本应用。Dock、窗口和通知显示 OpenDesign TV，原项目保留 | 用安装器加 `/currentuser /S` 静默重装，退出码 0。任务栏、窗口和通知显示 OpenDesign TV，核对 `Get-StartApps` 中 AUMID 仍为 `io.opentv.desktop`，无重复项或数据丢失 | 单测、验签、C06 |
+| I06 | 退出后同版本重装，检查系统显示名和通知来源，**预期不同** | Finder 替换同版本应用。Dock、窗口和通知显示 OpenTV，原项目保留 | 用安装器加 `/currentuser /S` 静默重装，退出码 0。任务栏、窗口和通知显示 OpenTV，核对 `Get-StartApps` 中 AUMID 仍为 `io.opentv.desktop`，无重复项或数据丢失 | 单测、验签、C06 |
 
 ## 项目与本地数据 · 7 项
 
@@ -124,7 +124,7 @@ M05、M06 在测试项目副本中预置**无时间线**的剪辑节点。将节
 | U06 | 通知刚弹出时立即点击，**预期不同** | 点横幅或「立即重启」动作，自动重开新版一次，保留编辑 | 点击实时横幅正文，无需独立按钮。仅重启一次且保留编辑 | 单测 |
 | U07 | 让横幅自然消失，应用仍运行，打开通知中心点本轮留存卡片 | 点当前更新通知只重启一次，新版可编辑原项目 | Win+N 点本轮通知正文，须实际安装并重启一次。旧轮卡片不得触发安装 | 单测 |
 | U08 | 关闭通知权限，等下载就绪，主动检查选「稍后」，再请求立即重启，**预期不同** | 应用菜单仅一项「重启以安装」及目标版本，点击可重启。稍后不打断当前编辑 | 从「关于与更新」再查，点「立即重启」只拉起一个新版主窗口。稍后不丢待安装包 | 单测、C07 |
-| U09 | 用保留旧名和全新安装的样本分别验证立即重启。另测退出安装，等安装完成，在首次启动前重启 MCP 客户端，用 A05 原配置列项目，**预期不同** | ShipIt 保留 `OpenTV.app` 或 `OpenDesign TV.app` 路径，立即重启自动开窗。退出安装后核对旧样本命令未变，用原 `OpenTV Helper` 列出原项目，排除系统 Node 和启动后自动修复 | 原目录和 `OpenTV.exe` 不变，立即重启能自动开窗，退出安装后原受管启动器可列项目，无重复快捷方式 | 单测、C04、C07 |
+| U09 | 用保留旧名和全新安装的样本分别验证立即重启。另测退出安装，等安装完成，在首次启动前重启 MCP 客户端，用 A05 原配置列项目，**预期不同** | ShipIt 保留 `OpenTV.app` 或 `OpenDesign TV.app` 路径，立即重启自动开窗。退出安装后核对旧样本命令未变，分别用原配置中的 `OpenTV Helper` 或 `OpenDesign TV Helper` 列出原项目，排除系统 Node 和启动后自动修复 | 原目录和 `OpenTV.exe` 不变，立即重启能自动开窗，退出安装后原受管启动器可列项目，无重复快捷方式 | 单测、C04、C07 |
 | U10 | 分轮用默认目录和 P03 的进程级变量执行立即重启，记录新进程返回的 `projectsDir` | 默认项目及最后编辑可见。若启动环境变化，按 P03 用相同环境复开验证原数据 | 默认目录直接可见。Explorer 可能不继承变量，记录实际目录，带相同变量复开须看到原项目及最后编辑 | 单测、C07 |
 
 ## 离线、退出与卸载 · 3 项
@@ -143,12 +143,12 @@ X02 退出前分别采样空闲画布和 M04 运镜期间的 CPU、内存及进�
 
 | 编号 | 状态与复验重点 |
 | --- | --- |
-| `U02`、`U01` | [#352](https://github.com/nexu-io/opendesign-tv/pull/352) 后 Windows 隐藏原生帮助菜单是预期差异，设置入口必须可发现。曾有 0.0.9 进程显示 0.1.0，须用低版本样本复验。 |
+| `U02`、`U01` | [#352](https://github.com/nexu-io/opentv/pull/352) 后 Windows 隐藏原生帮助菜单是预期差异，设置入口必须可发现。曾有 0.0.9 进程显示 0.1.0，须用低版本样本复验。 |
 | `U06`、`U07` | 旧包实时横幅成功，通知中心留存卡片曾只消失、不重启。#352 已补激活处理和模拟测试。失败时可从设置重启，U07 仍记失败。 |
 | `U10` | 自动重启未继承进程级 `OPENTV_PROJECTS_DIR` 的情况已观察到。该变量不持久化。区分打开了默认目录与同一目录中数据确实丢失。 |
 | `X03` | 改名覆盖后卸载曾留下 Codex 受管项和 `.opentv/run-mcp.mjs`，目标已删除。另见 `%LOCALAPPDATA%\@opentvdesktop-updater\installer.exe` 及 pending 缓存。失效配置和残留安装包分别记为未修问题，勿删用户项目或手工配置。 |
 | `I01`、`I02`、`I04` | 旧未签名包曾显示未知发布者。现按签名包核对 UAC，签名不保证 SmartScreen 信誉。NSIS 临时文件写入报错若复现，记录原文、安装阶段、临时目录可写性和剩余空间。 |
-| `A04`、`M03` | [#236](https://github.com/nexu-io/opendesign-tv/pull/236) 修复仅有 .cmd 时的 DSH 配置读取，[#218](https://github.com/nexu-io/opendesign-tv/pull/218) 包含 Windows 缺失素材恢复回归测试。分别用真实命令入口和真实磁盘复验。 |
+| `A04`、`M03` | [#236](https://github.com/nexu-io/opentv/pull/236) 修复仅有 .cmd 时的 DSH 配置读取，[#218](https://github.com/nexu-io/opentv/pull/218) 包含 Windows 缺失素材恢复回归测试。分别用真实命令入口和真实磁盘复验。 |
 | `S02`、`S03` | 旧包远端技能目录曾返回 404，随包目录可用。短剧拆解曾出现接口 502 与界面 Link HTTP 401 混杂。两项分别复验，离线改编成功不代表在线拆解通过。 |
 | `M06` | 两处时长均缺失时曾回退到 5 秒，字幕延至 4.85 秒。与 M05 的旁支台词隔离分开判定。 |
-| `U09` | Mac 对照项。改名升级曾安装成功却未自动重新打开。[#360](https://github.com/nexu-io/opendesign-tv/pull/360) 保留可执行文件和旧 Helper。签名 ZIP 冒烟无法证明 ShipIt 真正拉起窗口。 |
+| `U09` | Mac 对照项。改名升级曾安装成功却未自动重新打开。[#360](https://github.com/nexu-io/opentv/pull/360) 保留可执行文件和旧 Helper。签名 ZIP 冒烟无法证明 ShipIt 真正拉起窗口。 |

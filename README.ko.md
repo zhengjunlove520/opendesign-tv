@@ -1,9 +1,9 @@
-<p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
+<p align="center"><img src="docs/assets/readme/opentv-wordmark.svg" width="270" alt="OpenTV"></p>
 
 <p align="center"><strong>🎬 Higgsfield &amp; LibTV 오픈소스 대안 —— 💸 AI 영상 제작 비용을 1/10로 절감, 🚀 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
 
 <p align="center">
-  <img src="docs/assets/readme/opentv-hero.ko.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV 오픈소스 대안. 22개 로컬 AI 에이전트와 1/10 비용 멀티모달 모델로 9:16 숏드라마·모션 코믹·AI 영화를 제작하세요.">
+  <img src="docs/assets/readme/opentv-hero.ko.webp" width="100%" alt="OpenTV —— Higgsfield & LibTV 오픈소스 대안. 22개 로컬 AI 에이전트와 1/10 비용 멀티모달 모델로 9:16 숏드라마·모션 코믹·AI 영화를 제작하세요.">
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://go.open-design.ai/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=opentv&amp;utm_content=readme_ko"><img src="docs/assets/readme/badges/opendesign-go.svg" alt="OpenDesign Go" /></a>
-  <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/assets/readme/badges/discord.svg" alt="OpenDesign TV Discord" /></a>
+  <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/assets/readme/badges/discord.svg" alt="OpenTV Discord" /></a>
   <a href="https://x.com/OpenDesignHQ"><img src="docs/assets/readme/badges/x-opendesignhq.svg" alt="@OpenDesignHQ" /></a>
   <a href="https://x.com/OpenDesignDevs"><img src="docs/assets/readme/badges/x-opendesigndevs.svg" alt="@OpenDesignDevs" /></a>
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign YouTube" /></a>
@@ -28,18 +28,18 @@
 
 </div>
 
-# 📺 OpenDesign TV 소개
+# 📺 OpenTV 소개
 
-✨ OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **💸 1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
+✨ OpenTV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **💸 1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
 
-- 🤖 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **41개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
+- 🤖 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **49개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
 - 🎬 **210+ 원클릭 리믹스 숏드라마 워크플로우.** 210+개 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
 - 🌍 **숏드라마 한 편으로 글로벌 수익화:** 🎨 제작 → 🗣️ 다국어 현지화 → 💰 글로벌 배포. **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
 - 💻 **로컬 퍼스트 & 무제한 병렬 처리.** 투명한 로컬 폴더 저장 + 네이티브 Electron 데스크톱 앱. **로그인 없는 100% BYOK**(631+ 모델) 또는 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko)** 통합 구독으로 바로 시작할 수 있습니다.
 
 <a id="workspace"></a>
 
-## 🎛️ OpenDesign TV 작업 화면
+## 🎛️ OpenTV 작업 화면
 
 <details open>
 <summary><strong>화면 미리보기 (7장)</strong></summary>
@@ -47,7 +47,7 @@
 <table width="100%">
 <tr>
 <td colspan="2">
-<a href="docs/assets/readme/workspace.ko.webp"><img src="docs/assets/readme/workspace.ko.webp" width="100%" alt="OpenDesign TV 캔버스 왼쪽의 인물과 의상 참고 이미지, 가운데의 배경과 스토리보드, 오른쪽의 영상 두 장면과 AI 감독 패널"></a><br>
+<a href="docs/assets/readme/workspace.ko.webp"><img src="docs/assets/readme/workspace.ko.webp" width="100%" alt="OpenTV 캔버스 왼쪽의 인물과 의상 참고 이미지, 가운데의 배경과 스토리보드, 오른쪽의 영상 두 장면과 AI 감독 패널"></a><br>
 <strong>작업 캔버스</strong> (Zeno의 MV 템플릿 <a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">〈UnTouchable〉</a> 중 일부)
 </td>
 </tr>
@@ -97,15 +97,15 @@
 
 **최신 안정 버전 다운로드**
 
-[macOS (Apple Silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenDesign-TV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenDesign-TV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenDesign-TV-win-x64-setup.exe)
+[macOS (Apple Silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
-[모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/nexu-io/opendesign-tv/releases)
+[모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/nexu-io/opentv/releases)
 
 소스에서 실행하려면 **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`)가 필요합니다.
 
 ```sh
-git clone https://github.com/nexu-io/opendesign-tv.git
-cd opendesign-tv && npm install && npm run build
+git clone https://github.com/nexu-io/opentv.git
+cd opentv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -121,7 +121,7 @@ npm run mcp:check
 연결 후 에이전트에게 바로 지시해 보세요:
 
 ```text
-OpenDesign TV MCP 도구와 opentv://skills/short-drama를 사용해 9:16 사이버펑크 미스터리 숏드라마를 만들어 주세요. 캐릭터와 화풍을 고정하고 MiniMax H3와 HappyWan으로 샷을 렌더링한 뒤, Gemini TTS 더빙과 SRT 자막을 합쳐 final.mp4를 출력해 주세요.
+OpenTV MCP 도구와 opentv://skills/short-drama를 사용해 9:16 사이버펑크 미스터리 숏드라마를 만들어 주세요. 캐릭터와 화풍을 고정하고 MiniMax H3와 HappyWan으로 샷을 렌더링한 뒤, Gemini TTS 더빙과 SRT 자막을 합쳐 final.mp4를 출력해 주세요.
 ```
 
 ### 3. 기본 제공 프로덕션 Skill
@@ -136,8 +136,8 @@ OpenDesign TV MCP 도구와 opentv://skills/short-drama를 사용해 9:16 사이
 ### 4. 소스에서 Web Studio 실행 (브라우저 모드)
 
 ```sh
-git clone https://github.com/nexu-io/opendesign-tv.git
-cd opendesign-tv && npm install
+git clone https://github.com/nexu-io/opentv.git
+cd opentv && npm install
 cp .env.example .env.local   # ATLASCLOUD_API_KEY 입력 (또는 설정에서 OpenDesign Go 로그인)
 npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 npm run dev)
 ```
@@ -152,7 +152,7 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 
 ## 🎬 210+ 리믹스 영상 템플릿 & 실제 렌더링 사례
 
-OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·모션 코믹·AI 단편 영화·뮤직비디오·상업 TVC·펫 IP), 실제 완성본([`examples/`](examples/)), 순수 Rust **Sculta** 3D 세트 5종([`examples/sets/`](examples/sets/)), 16종 내장 디렉터 Skills([`skills/`](skills/))를 제공합니다.
+OpenTV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·모션 코믹·AI 단편 영화·뮤직비디오·상업 TVC·펫 IP), 실제 완성본([`examples/`](examples/)), 순수 Rust **Sculta** 3D 세트 5종([`examples/sets/`](examples/sets/)), 16종 내장 디렉터 Skills([`skills/`](skills/))를 제공합니다.
 
 ### 210+ 영상 템플릿 엄선 미리보기
 
@@ -213,9 +213,9 @@ OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·
 
 ### 1. 클로즈드 SaaS (LibTV / Higgsfield / OpenArt) 비교
 
-| 비교 항목 | 클로즈드 SaaS 스튜디오 | OpenDesign TV |
+| 비교 항목 | 클로즈드 SaaS 스튜디오 | OpenTV |
 | --- | --- | --- |
-| **에이전트 아키텍처** | 폐쇄형 내장 어시스턴트 | **네이티브 BYOA + 41 Headless MCP 도구** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
+| **에이전트 아키텍처** | 폐쇄형 내장 어시스턴트 | **네이티브 BYOA + 49 Headless MCP 도구** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
 | **동시성 및 배치 생성** | 엄격한 단일 작업 대기열 | **로컬 병렬 스케줄링** + 멀티 프로바이더 BYOK + SHA-256 낙관적 락 |
 | **모델 & 제작 단가** | 자체 크레딧 과금 (편당 `~$15–$50+`) | **오픈 BYOK** (631+ 모델) + **OpenDesign Go** 원가 직결 (**편당 `~$1.50–$3.50`**) |
 | **통합 플랜** | 코딩 에이전트와 영상 크레딧 별도 결제 | **원플랜 동기화**: 데스크톱 `cc-switch` 연동(예정)으로 에이전트+영상 통합 이용 |
@@ -260,9 +260,9 @@ OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·
 | **글로벌 클라우드 플래그십** (참고) | Artlist / Runway | `~$0.37 – $0.50/s` | `$25 – $50+` |
 | **클로즈드 캔버스 플랫폼** (참고) | Higgsfield / OpenArt / LibTV | `~$0.12 – $0.265/s` | `$15 – $25+` |
 | **플래그십 API 기준** | `bytedance/seedance-2.5` | `$0.125/s` | `~$8.50` |
-| **OpenDesign TV 표준 조합** | `happywan` · `magi-2` | **`$0.045 – $0.080/s`** | **`~$3.00 – $5.10`** |
-| **OpenDesign TV 1/10 비용 조합** | `minimax/h3-developer` · `nano-banana-3` | **`$0.015/s` · `$0.017/장`** | **`~$1.50 – $3.50`** |
-| **OpenDesign TV 로컬 H3** (로드맵) | 데스크톱 원클릭 로컬 MiniMax H3 | **`$0/s`** | **`$0` 추론 비용** |
+| **OpenTV 표준 조합** | `happywan` · `magi-2` | **`$0.045 – $0.080/s`** | **`~$3.00 – $5.10`** |
+| **OpenTV 1/10 비용 조합** | `minimax/h3-developer` · `nano-banana-3` | **`$0.015/s` · `$0.017/장`** | **`~$1.50 – $3.50`** |
+| **OpenTV 로컬 H3** (로드맵) | 데스크톱 원클릭 로컬 MiniMax H3 | **`$0/s`** | **`$0` 추론 비용** |
 
 ### 3. 자동화된 제작 파이프라인
 
@@ -276,7 +276,7 @@ OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·
 
 ## 🚀 드라마 한 편으로 글로벌 수익화
 
-대본과 스토리보드는 단 한 번만 만드세요. OpenDesign TV로 다국어 더빙·립싱크·자막을 원클릭 생성해 전 세계 핵심 숏드라마 및 광고 플랫폼에 동시 배포하고, 첫 **10만 달러급 히트작**을 만들어 보세요:
+대본과 스토리보드는 단 한 번만 만드세요. OpenTV로 다국어 더빙·립싱크·자막을 원클릭 생성해 전 세계 핵심 숏드라마 및 광고 플랫폼에 동시 배포하고, 첫 **10만 달러급 히트작**을 만들어 보세요:
 
 ### 글로벌 고수익 플랫폼 매트릭스
 
@@ -288,22 +288,22 @@ OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·
 | **🇬🇧🇨🇦🇦🇺🇪🇺 유럽·영미권** | **ReelShort**, **DramaBox**, **FlickReels** | **단일 캔버스 다국어 확장**: 재촬영 없이 영·불·독·스페인어 더빙 & 립싱크 동시 배포 |
 | **🇨🇳 중국 본토** | **홍궈 숏드라마 (红果短剧)**, **Douyin**, **Kuaishou**, **Xiaohongshu**, **Bilibili** | **광고 수익 분배 + 유료 에피소드**: 9:16 바이럴 숏드라마 및 연재 모션 코믹 |
 | **🇮🇩🇮🇳 동남아·인도** | **Melolo**, **PineDrama**, **FreeReels**, **Story TV**, **QuickTV**, **Kuku TV** | **신흥 시장 대량 스케일업**: 1/10 비용으로 대량 현지화해 고성장 트래픽 선점 |
-| **🌍 글로벌 SNS & 퍼포먼스 광고** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | **퍼포먼스 광고·커머스 수익**: 3초 후킹 UGC 광고 + **OpenDesign TV × OpenGame** 연계 |
+| **🌍 글로벌 SNS & 퍼포먼스 광고** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | **퍼포먼스 광고·커머스 수익**: 3초 후킹 UGC 광고 + **OpenTV × OpenGame** 연계 |
 
 ### 현재 지원 & 로드맵
 
 | 영역 | 현재 지원 | 로드맵 (개발 중) |
 | --- | --- | --- |
 | **100+ 인기 템플릿** | 기본 4종 템플릿 + 캔버스 저장 + `.opentv.zip` | **TOP 100 숏드라마·연재 모션 코믹·광고 템플릿** (Vigloo / ReelShort / DramaBox 스타일) |
-| **원플랜 에이전트 동기화** | OpenDesign Go 로그인 + `npm run setup` + 41 MCP 도구 | **데스크톱 `cc-switch` 동기화** (Codex / Claude / Antigravity / Hermes / OpenCode) + **DSH / WorkBuddy / ChatGPT** |
+| **원플랜 에이전트 동기화** | OpenDesign Go 로그인 + `npm run setup` + 49 MCP 도구 | **데스크톱 `cc-switch` 동기화** (Codex / Claude / Antigravity / Hermes / OpenCode) + **DSH / WorkBuddy / ChatGPT** |
 | **고급 VLM & 3D 프리비즈** | `text` / `script` / `director` LLM 노드 | **GPT-6.3 Astra 프레임 분석 & 자동 자막** + **Blender / 순수 Rust 3D (`Sculta`)** 블록아웃 렌더링 |
 | **로컬 `$0/s` GPU 추론** | 듀얼 게이트웨이 (OpenDesign Go + BYOK) + Electron | **데스크톱 원클릭 로컬 MiniMax H3 / ComfyUI** (API 비용 없이 무제한 생성) |
-| **플러그인 & Skill 마켓** | 기본 3종 Skill + MCP Resources | **Feishu / Notion / 웹소설 연동 플러그인** + **OpenDesign TV Skill 마켓플레이스** |
-| **광고 연계 & Video Arena** | 립싱크 광고 템플릿 + 동일 샷 A/B 분기 | **OpenDesign TV × [OpenGame](https://github.com/nexu-io/opengame)** UA 숏드라마+플레이어블 게임 연계 & **실시간 Video Arena** |
+| **플러그인 & Skill 마켓** | 기본 3종 Skill + MCP Resources | **Feishu / Notion / 웹소설 연동 플러그인** + **OpenTV Skill 마켓플레이스** |
+| **광고 연계 & Video Arena** | 립싱크 광고 템플릿 + 동일 샷 A/B 분기 | **OpenTV × [OpenGame](https://github.com/nexu-io/opengame)** UA 숏드라마+플레이어블 게임 연계 & **실시간 Video Arena** |
 
 <a id="technical-guide"></a>
 
-## 🛠️ Headless MCP 설정 및 41개 도구
+## 🛠️ Headless MCP 설정 및 49개 도구
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
@@ -362,12 +362,13 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 }
 ```
 
-### 41개 Headless MCP 도구
+### 49개 Headless MCP 도구
 
 | 그룹 | 도구 | 용도 |
 | --- | --- | --- |
 | **계정 (2)** | `opentv_account_login`, `opentv_account_status` | 브라우저 OpenDesign 로그인 및 API 키 상태 점검 |
 | **숏드라마 각색 (6)** | `opentv_analyze_reference`, `opentv_adapt_analyze`, `opentv_adapt_list_sources`, `opentv_adapt_get_source`, `opentv_adapt_draft_script`, `opentv_adapt_build_workflow` | 참고 영상 분석, 원본 조회, 대본 초안 작성 및 편집 가능한 워크플로 구성 |
+| **인터랙티브 필름-게임 (8)** | `opentv_interactive_list`, `opentv_interactive_get`, `opentv_interactive_create`, `opentv_interactive_import_canvas`, `opentv_interactive_save`, `opentv_interactive_validate`, `opentv_interactive_simulate`, `opentv_interactive_export` | 인터랙티브 스토리 작성, 검증, 시뮬레이션 및 내보내기 |
 | **프로젝트·진단 (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | 환경/FFmpeg 점검, 프로젝트, 미리보기 및 캔버스 탭 관리 |
 | **캔버스 그래프 (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | 노드 CRUD, 테이크 전환, DAG 일괄 생성 및 낙관적 락 |
 | **에셋·품질 검사 (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | 로컬 파일 가져오기, 캐릭터·보이스 추출, FFprobe 검증 |
@@ -377,13 +378,13 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 
 <a id="community"></a>
 
-## 🤝 함께 만들어 가는 OpenDesign TV
+## 🤝 함께 만들어 가는 OpenTV
 
 숏드라마·광고 템플릿([`server/projects/templates.ts`](server/projects/templates.ts)), 연출 Skill([`skills/`](skills/)), 로컬 GPU/BYOK 어댑터([`server/providers/`](server/providers/)) 기여를 환영합니다.
 
-[Issue 등록](https://github.com/nexu-io/opendesign-tv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Issue 등록](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
-**OpenDesign 오픈소스 패밀리:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
+**OpenDesign 오픈소스 패밀리:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenTV**
 
 <a id="acknowledgements"></a>
 
@@ -398,17 +399,17 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 
 ## 기여자
 
-<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
+<a href="https://github.com/nexu-io/opentv/graphs/contributors">
+  <img src="https://raw.githubusercontent.com/nexu-io/opentv/readme-contributors/contributors.svg" alt="OpenTV Contributors" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <img alt="OpenTV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
   </picture>
 </a>
 

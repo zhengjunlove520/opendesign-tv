@@ -1,3 +1,4 @@
+import { workflowInputIssues } from '../shared/node-validation.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -367,4 +368,81 @@ test('unsupported local and compatible routes fail before dispatch without locki
   const route = await service.resolveModel('local/h3', 'video', local, undefined, true);
   assert.equal(route.provider.id, local);
   assert.equal(route.model.id, 'local/minimax-h3-fl2va');
+});
+
+test('OPEND-7499/7524: workflow reuses finished sources, validates actual files and only dispatches the consumer', async t => {
+  const { ids, store, executor, calls, providers, root } = await setup(t);
+  const file = 'assets/images/source.png';
+  const image = { id: 'still', kind: 'image' as const, name: 'still', relativePath: file, createdAt: '' };
+  const audio = { ...image, id: 'audio', kind: 'audio' as const, relativePath: 'assets/audio/voice.mp3' };
+  await store.updateNode(...ids, 'a', { data: { status: 'completed', mode: undefined, prompt: '', outputAssets: [image] } });
+  await store.addNode(...ids, { id: 'voice', type: 'audio', data: {
+    model: 'libtv/audio', status: 'completed', prompt: '', outputAssets: [audio],
+  } });
+  const canvas = await store.getCanvas(...ids);
+  assert.deepEqual([...workflowInputIssues(canvas)], []);
+  const source = canvas.nodes.find(n => n.id === 'a')!;
+  for (const patch of [{ status: 'idle' as const }, { outputAssets: [] }, { outputAssets: [audio] }, { mode: 'text-to-image' }]) {
+    const nodes = [{ ...source, data: { ...source.data, ...patch } }];
+    assert.equal([...workflowInputIssues({ ...canvas, nodes })][0]?.issue.code, 'image_t2i_missing_prompt');
+  }
+  const run = () => executor.runWorkflow(...ids, { all: true, concurrency: 1 });
+  await assert.rejects(run(), { code: 'media_input_missing' });
+  assert.deepEqual(calls, []);
+  await writeFile(path.join(root, ids[0], file), VALID_PNG_BUFFER);
+  const planned: string[] = [];
+  providers.validateMediaBindings = async nodes => { planned.push(...nodes.map(n => n.id)); };
+  const result = await run();
+  assert.deepEqual(calls, ['b', 'c']);
+  assert.ok(!planned.includes('a') && !planned.includes('voice'));
+  assert.deepEqual(result.canvas.nodes.find(n => n.id === 'a')?.data.outputAssets, [image]);
+});
+
+test('OPEND-7499: a connected remote template still is fetched once, checked and passed as a local file', async t => {
+  const { store, ids, executor, providers } = await setup(t);
+  const url = 'https://libtv-res.liblib.art/example.webp';
+  const asset = { id: 'img', kind: 'image' as const, relativePath: 'remote/img.webp', url, name: 'still', createdAt: '' };
+  const fetches: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    fetches.push(input);
+    assert.equal(init.redirect, 'error');
+    return new Response(new Uint8Array(VALID_PNG_BUFFER));
+  });
+  const setSource = (url: string) => store.updateNode(...ids, 'a', { data: {
+    status: 'completed', prompt: '', outputAssets: [{ ...asset, url }],
+  } });
+  const run = () => executor.runWorkflow(...ids, { all: true, concurrency: 1 });
+  for (const unsafe of ['https://libtv-res.liblib.art.example.org/untrusted',
+    'https://storage.googleapis.com/tablabs-453508-data-agent/../other/file.webp']) {
+    await setSource(unsafe);
+    await assert.rejects(run(), /输入图片/);
+  }
+  assert.deepEqual(fetches, []);
+  await setSource(url);
+  const { collectCanvasMediaRefs } = await import('../shared/media-refs.ts');
+  assert.deepEqual(collectCanvasMediaRefs(await store.getCanvas(...ids)), []);
+  let consumed = false;
+  providers.generateImage = async input => {
+    if (input.prompt === 'c') {
+      const { readFile } = await import('node:fs/promises');
+      assert.deepEqual(await readFile(input.imagePaths![0]), VALID_PNG_BUFFER);
+      consumed = true;
+    }
+    return { outputs: [], model: 'image' };
+  };
+  await run();
+  assert.ok(consumed);
+  assert.deepEqual(fetches, [url]);
+});
+
+test('OPEND-7499: a missing still in a mixed edit blocks before video dispatch', async t => {
+  const { ids, store, executor, calls } = await setup(t);
+  await store.updateNode(...ids, 'a', { data: { status: 'completed', prompt: '', outputAssets: [
+    { id: 'still', name: 'still', relativePath: 'assets/images/missing.png', kind: 'image', createdAt: '' },
+  ] } });
+  await store.addNode(...ids, { id: 'video', type: 'video', data: { prompt: 'video', mode: 'text-to-video' } });
+  await store.addNode(...ids, { id: 'edit', type: 'editor' });
+  await store.updateCanvas(...ids, { edges: ['a', 'video'].map(source => ({ id: source, source, target: 'edit' })) });
+  await assert.rejects(executor.runWorkflow(...ids, { all: true }), { code: 'media_input_missing' });
+  assert.deepEqual(calls, []);
 });

@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { lstatSync, realpathSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import manifest from './fl2va.json' with { type: 'json' };
 
@@ -12,9 +12,20 @@ export function modelDirectory(installDir) {
   return path.join(installDir, 'models', 'MiniMax-H3');
 }
 
+// Only a read source may be linked. Resolve it again on every receipt check.
+export function weightSource(directory, name) {
+  // Match fs.promises.realpath in prepareWeights, including Windows 8.3 expansion.
+  const source = realpathSync.native(path.join(directory, name));
+  const relative = path.relative(directory, source);
+  if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+    throw new Error('Unsafe FL2VA file link');
+  }
+  return source;
+}
+
 export function fingerprint(file, expected) {
   const stat = lstatSync(file, { bigint: true });
-  if (!stat.isFile() || stat.nlink !== 1n || stat.size !== BigInt(expected.size)) {
+  if (!stat.isFile() || stat.size !== BigInt(expected.size)) {
     throw new Error('Invalid FL2VA file size or type');
   }
   return [expected.sha256, stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].join(':');
@@ -39,10 +50,11 @@ export function checkInventory(directory) {
 export function verifiedWeights(installDir, directory) {
   try {
     const receipt = JSON.parse(readFileSync(receiptPath(installDir), 'utf8'));
-    if (receipt.revision !== manifest.revision || directory !== receipt.directory) return false;
-    checkInventory(directory);
+    const root = realpathSync.native(directory);
+    if (receipt.revision !== manifest.revision || (directory !== receipt.directory && root !== receipt.directory)) return false;
+    checkInventory(root);
     return manifest.files.every((item) =>
-      fingerprint(path.join(directory, item.path), item) === receipt.files[item.path]);
+      fingerprint(weightSource(root, item.path), item) === receipt.files[item.path]);
   } catch {
     return false;
   }

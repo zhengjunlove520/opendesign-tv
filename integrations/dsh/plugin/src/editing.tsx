@@ -1,3 +1,4 @@
+import { BRAND } from '../../../../shared/brand.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { DEFAULT_OPENTV_PORT } from '../../../../shared/ports.ts';
 
@@ -383,7 +384,7 @@ export function OpenTvStudioPane({
       <header className="opentv-dsh-pane-strip">
         <div className="opentv-dsh-pane-meta">
           <span className="opentv-dsh-status-dot" data-status={snapshot.status} />
-          <span className="opentv-dsh-pane-brand">OpenDesign TV</span>
+          <span className="opentv-dsh-pane-brand">{BRAND.displayName}</span>
           <span className="opentv-dsh-pane-context" title={contextLabel}>
             {contextLabel}
           </span>
@@ -393,7 +394,7 @@ export function OpenTvStudioPane({
             type="button"
             className="opentv-dsh-strip-btn"
             onClick={() => setLocalReloadNonce((n) => n + 1)}
-            title="刷新 OpenDesign TV 画布"
+            title={`刷新 ${BRAND.displayName} 画布`}
           >
             刷新
           </button>
@@ -402,7 +403,7 @@ export function OpenTvStudioPane({
             href={standaloneUrl}
             target="_blank"
             rel="noreferrer"
-            title="在独立浏览器标签页打开 OpenDesign TV Studio"
+            title={`在独立浏览器标签页打开 ${BRAND.displayName} Studio`}
           >
             独立打开 ↗
           </a>
@@ -413,7 +414,7 @@ export function OpenTvStudioPane({
         ref={iframeRef}
         className="opentv-dsh-pane-iframe"
         src={iframeSrc}
-        title="OpenDesign TV Studio"
+        title={`${BRAND.displayName} Studio`}
         allow="clipboard-read; clipboard-write"
         onLoad={() => {
           postThemeToStudioFrame(iframeRef.current, theme, safeOrigin);
@@ -443,12 +444,12 @@ export function registerEditingWorkspace(
         tabsService.register!({
           id: OPENTV_RIGHT_TAB_ID,
           kind: OPENTV_RIGHT_TAB_KIND,
-          title: () => 'OpenDesign TV',
+          title: () => BRAND.displayName,
           guide: [
             {
               id: 'studio',
               order: -20,
-              title: () => 'OpenDesign TV',
+              title: () => BRAND.displayName,
               description: () => 'Infinite-canvas AI video, 3D stage & short-drama studio',
             },
           ],

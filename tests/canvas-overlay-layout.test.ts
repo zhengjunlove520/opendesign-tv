@@ -196,6 +196,11 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
     }
     await page.click('[aria-label="全部功能"]');
     await page.click('[data-testid="drawer-expand-btn"]');
+    // The close button moves across the pin button while the drawer widens.
+    await page.waitForFunction(() => {
+      const drawer = document.querySelector('.otv-drawer-expanded');
+      return drawer && drawer.getAnimations().length === 0;
+    });
     await page.click('[data-testid="rail-sculta-3d-btn"]');
     await page.waitForSelector('.otv-toast-stack > *', { visible: true });
     const toastClear = await page.evaluate(() => {
@@ -259,7 +264,10 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
 
       const quick = await newPage();
       await quick.goto(`${url}/featured`, { waitUntil: 'networkidle2' });
-      await quick.click('[data-testid="remix-template-tpl-comic-changan-16x9"]');
+      // The lazy featured route may still be loading at networkidle2.
+      const remix = '[data-testid="remix-template-tpl-comic-changan-16x9"]';
+      await quick.waitForSelector(remix, { visible: true });
+      await quick.click(remix);
       await quick.waitForSelector('.otv-quick-edit', { visible: true });
       await quick.click('[data-testid="rail-sculta-3d-btn"]');
       await quick.waitForSelector('.otv-toast-stack > *', { visible: true });

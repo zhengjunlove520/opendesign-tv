@@ -8,9 +8,10 @@ import {
   UI_PREFERENCES_SYNCED_STORAGE_KEY,
   type PersistedUiPreferences,
   type UiPreferenceKey,
-  type UiPreferenceSource,
+  type UiPreferenceWriteSource,
 } from '@shared/ui-preferences';
 import { api } from '../api/client';
+import { getHost, nativeLocale } from '../host';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import type { ThemeMode } from 'open-design-ui/dark-mode';
@@ -125,6 +126,11 @@ export function createUiPreferencesSync(options: {
     drawerPinned: 0,
   };
 
+  const host = getHost();
+  const desktop = host.surface === 'desktop';
+  // Inspect the origin before preference migration writes any new keys.
+  const fallback = desktop && (host.resumeLocale || !preferences.hasStoredData?.())
+    ? host.startupLocale ?? systemLocale() : 'zh-CN';
   const bootstrappedUi = readBootstrappedUiPreferencesFromDocument();
   const initialSynced = readSyncedMap(preferences);
   const initialSyncedUpdates: Record<string, string> = {};
@@ -160,6 +166,13 @@ export function createUiPreferencesSync(options: {
       localValue: localSerialized,
       syncedValue: initialSynced[key],
     });
+    // An unsynced manual choice can match the inferred default. Confirm it
+    // before recording a sync marker so another origin cannot displace it.
+    if (desktop && key === 'locale' && bootstrappedUi.sources.locale === 'migrated' &&
+        localSerialized && localSerialized === serverSerialized && initialSynced.locale !== localSerialized) {
+      initialLegacyBackfill.locale = parsedLocal as LanguagePreference;
+      return parsedLocal as NonNullable<PersistedUiPreferences[K]>;
+    }
     if (resolved.origin === 'server' && resolved.value !== undefined) {
       try {
         preferences.set(storageKey, resolved.value);
@@ -182,12 +195,22 @@ export function createUiPreferencesSync(options: {
 
   const initial: InitialUiPrefs = {
     theme: resolveInitial('theme', 'dark'),
-    languagePreference: resolveInitial('locale', 'zh-CN'),
+    languagePreference: resolveInitial('locale', fallback),
     canvasInputMode: resolveInitial('canvasInputMode', 'auto'),
     canvasScrollbarMode: resolveInitial('canvasScrollbarMode', 'auto'),
     canvasMinimapVisible: resolveInitial('canvasMinimapVisible', false),
     drawerPinned: resolveInitial('drawerPinned', false),
   };
+
+  const choice = initial.languagePreference;
+  const resolved = choice === 'system' ? systemLocale() : choice;
+  if (desktop && host.startupLocale !== resolved && host.available(nativeLocale)) {
+    // A pre-7406 choice can only be read once the workspace origin is loaded.
+    // Update the menu before rendering instead of waiting for a React effect.
+    void host.invoke(nativeLocale, 'setLocale', { locale: resolved });
+  }
+  const legacyLocale = initialLegacyBackfill.locale ??
+    (bootstrappedUi.sources.locale === 'migrated' ? initialExplicitSync.locale : undefined);
 
   if (Object.keys(initialSyncedUpdates).length > 0) {
     writeSyncedMap(preferences, initialSyncedUpdates);
@@ -198,12 +221,13 @@ export function createUiPreferencesSync(options: {
 
   function schedulePersist(
     patch: Partial<UserSettingsConfig>,
-    source: UiPreferenceSource,
+    source: UiPreferenceWriteSource,
+    onLocaleConfirmed?: (value: LanguagePreference) => void,
   ): void {
     if (signal.aborted) return;
-    if (source === 'migrated') {
+    if (source !== 'explicit') {
       void api
-        .updateSettings(patch, { keepalive: true, uiPreferenceSource: 'migrated' })
+        .updateSettings(patch, { keepalive: true, uiPreferenceSource: source })
         .then((saved) => {
           if (signal.aborted) return;
           const synced: Record<string, string> = {};
@@ -217,6 +241,7 @@ export function createUiPreferencesSync(options: {
               (confirmedUi as Record<string, unknown>)[key] = value;
             }
           }
+          if (confirmedUi.locale) onLocaleConfirmed?.(confirmedUi.locale);
           if (Object.keys(synced).length > 0) writeSyncedMap(preferences, synced);
           if (Object.keys(confirmedUi).length > 0) onPersistedUiPrefs(confirmedUi);
         })
@@ -284,11 +309,34 @@ export function createUiPreferencesSync(options: {
       const backfillPatch: Partial<UserSettingsConfig> = {};
       const explicitSyncPatch: Partial<UserSettingsConfig> = {};
       const statePatch: UiPrefReconcilePatch = {};
+      // Without HTML bootstrap, a sync marker distinguishes previously synced
+      // preferences (including failed edits to retry) from a legacy origin.
+      const initializeLocale = bootstrappedUi.values.locale
+        ? legacyLocale
+        : !loadedSettings.locale || (legacyLocale && initialSynced.locale === undefined);
 
       for (const key of UI_PREFERENCE_KEYS) {
         if (uiPrefVersions[key] > 0) continue;
         const serverVal = loadedSettings[key];
         const storageKey = storageKeys[key];
+        if (desktop && key === 'locale' && initializeLocale) {
+          // A concurrent manual choice can win the config lock. Only cache
+          // the confirmed locale, never the provisional startup fallback.
+          const source = legacyLocale ? 'legacy-locale' : 'initial-locale';
+          schedulePersist({ locale: choice }, source, confirmed => {
+            try {
+              preferences.set(storageKey, confirmed);
+            } catch {
+              // fail-open: config.json already contains the confirmed language.
+            }
+            if (confirmed !== choice) {
+              const locale = confirmed === 'system' ? systemLocale() : confirmed;
+              callbacks.applyPatch({ languagePreference: confirmed, locale });
+              callbacks.applyLocale(locale);
+            }
+          });
+          continue;
+        }
         if (initialExplicitSync[key] !== undefined) {
           const localSerialized = serializeUiPreferenceValue(key, initialExplicitSync[key]);
           const serverSerialized = serverVal !== undefined ? serializeUiPreferenceValue(key, serverVal) : null;

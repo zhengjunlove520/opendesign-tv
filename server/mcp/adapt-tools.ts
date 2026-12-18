@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -45,7 +46,7 @@ export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDe
       name: 'opentv_adapt_analyze',
       title: 'Analyze Reference Into Reusable Adaptation Source',
       description:
-        'Break down a reference short-drama URL, local video file, built-in sample, or story text using the shared OpenDesign TV breakdown SOP and automatic episode-selection agent. Persists a read-only reusable source in .adaptations/ (visible in /remake) and automatically reuses an exact prior breakdown unless force=true.',
+        `Break down a reference short-drama URL, local video file, built-in sample, or story text using the shared ${BRAND.displayName} breakdown SOP and automatic episode-selection agent. Persists a read-only reusable source in .adaptations/ (visible in /remake) and automatically reuses an exact prior breakdown unless force=true.`,
       inputShape: {
         videoUrl: z.string().url().optional(),
         filePath: z.string().min(1).optional(),
@@ -173,9 +174,9 @@ export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDe
     },
     {
       name: 'opentv_adapt_build_workflow',
-      title: 'Build OpenDesign TV Workflow Project From Adaptation Version',
+      title: `Build ${BRAND.displayName} Workflow Project From Adaptation Version`,
       description:
-        'Compile an adaptation version (runId) into a full editable OpenDesign TV short-drama project and canvas DAG with adaptationMeta and portable ZIP snapshot, and set it as the active MCP project/canvas.',
+        `Compile an adaptation version (runId) into a full editable ${BRAND.displayName} short-drama project and canvas DAG with adaptationMeta and portable ZIP snapshot, and set it as the active MCP project/canvas.`,
       inputShape: {
         analysisId: z.string().min(1),
         runId: z.string().min(1).optional(),

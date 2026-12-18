@@ -1,3 +1,4 @@
+import { loopbackFetch } from './loopback-fetch.ts';
 import { faultSummary, type sidecarFaults } from '../shared/desktop-fault.ts';
 import type { DiagnosticEvent } from './diagnostics.ts';
 
@@ -6,12 +7,18 @@ function send(message: unknown, done = () => {}) {
   try { process.send(message, done); } catch { done(); }
 }
 
+export function desktopPolicy(config: import('../shared/runtime-config.ts').RuntimeConfig) {
+  send({ type: 'opentv:runtime-config', config });
+}
+
 export function desktopConsentChanged() {
   send('opentv:consent-changed');
 }
 
 export function desktopFailure(event: DiagnosticEvent) {
-  send({ type: 'diagnostic', scope: event.scope, category: event.errorCategory, status: event.status });
+  const stallMs = event.scope === 'server_error' && event.code === 'event_loop_stall' ? event.durationMs : undefined;
+  const stallSince = stallMs === undefined ? undefined : Date.parse(event.ts);
+  send({ type: 'diagnostic', scope: event.scope, category: event.errorCategory, status: event.status, stallMs, stallSince });
 }
 
 export function desktopFault(reason: typeof sidecarFaults[number], error: unknown) {
@@ -34,15 +41,15 @@ export function monitorDesktopFaults() {
     desktopFault(origin === 'unhandledRejection' ? 'unhandled_rejection' : 'uncaught_exception', error));
 }
 
-export async function desktopRequest(port: number, message: unknown) {
+export async function desktopRequest(port: number, message: unknown, apiToken?: string) {
   const request = message as { type?: string; id?: string; client?: unknown };
   if (request?.type !== 'diagnostics' || typeof request.id !== 'string') return;
   try {
     // Only the bound port comes from the server handle. A renderer cannot
     // choose the host, path or redirect destination of this internal POST.
-    const response = await fetch('http://127.0.0.1:' + port + '/api/diagnostics/export', {
+    const response = await loopbackFetch('http://127.0.0.1:' + port + '/api/diagnostics/export', {
       redirect: 'error', signal: AbortSignal.timeout(3000),
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { ...(apiToken && { 'X-OpenTV-Token': apiToken }), 'Content-Type': 'application/json' },
       body: JSON.stringify({ client: request.client }),
     });
     if (response.ok) {

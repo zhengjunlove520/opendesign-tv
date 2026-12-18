@@ -1,3 +1,5 @@
+import { useI18n } from '../../store/useI18n';
+import { ModalDialog, ModalTitle } from './ModalDialog';
 import { animateSpinner } from '@/utils/animateSpinner';
 import { formatUserError } from '@/utils/errorDisplay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -110,14 +112,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
     );
   }, [project, projectAssets]);
 
-  // Escape key closes modal
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeModal();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeModal]);
+  const labels = useI18n().desktopControls;
 
   // Fetch Sculta status + presets + project assets on open
   useEffect(() => {
@@ -416,21 +411,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
   ];
 
   return (
-    <div
-      className="otv-modal-backdrop"
-      onClick={closeModal}
-      data-testid="sculta-studio-modal"
-    >
-      <div
-        className="otv-modal"
-        style={{
-          maxWidth: 1120,
-          width: '96vw',
-          height: '86vh',
-          maxHeight: 820,
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <ModalDialog onDismiss={closeModal} testId="sculta-studio-modal"
+      style={{ maxWidth: 1120, width: '96vw', height: '86vh', maxHeight: 820 }}>
         {/* Header */}
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
@@ -438,7 +420,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
               <RiBox3Line size={15} />
             </span>
             <div style={{ minWidth: 0 }}>
-              <h2 className="otv-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+              <ModalTitle className="otv-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
                 <span>
                   {isZh ? '3D 建模工作室' : '3D Modeling Studio'}
                 </span>
@@ -462,7 +444,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     </span>
                   </span>
                 )}
-              </h2>
+              </ModalTitle>
             </div>
           </div>
 
@@ -574,7 +556,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
               <input
                 type="text"
                 className="otv-input"
-                value={modelName}
+                aria-label={labels.model} value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
                 placeholder={isZh ? '模型名称 (如 cyber-street)' : 'Model name'}
               />
@@ -619,7 +601,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
             >
               <textarea
                 className="otv-textarea"
-                value={code}
+                aria-label={labels.script} value={code}
                 onChange={(e) => setCode(e.target.value)}
                 spellCheck={false}
                 placeholder={`# Sculta-Pipe (Z-up, default m)\nbase = box(1.2, 0.8, 0.2, at=(0,0,0.1)) | mat("primary", color=(0.3,0.34,0.4))`}
@@ -851,6 +833,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   variant="plain"
                   className={`otv-pill ${showGrid ? 'active' : ''}`}
                   style={{ height: 26, padding: '0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}
+                  aria-pressed={showGrid}
                   onClick={() => setShowGrid((v) => !v)}
                   title={isZh ? '显示/隐藏地面网格' : 'Toggle ground grid'}
                 >
@@ -987,7 +970,6 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
             </div>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

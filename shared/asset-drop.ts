@@ -1,3 +1,4 @@
+import { BRAND } from './brand.ts';
 import type {
   AspectRatio,
   AssetKind,
@@ -79,7 +80,8 @@ export const SUPPORTED_DROP_EXTENSIONS: readonly string[] = [
 export const ASSET_UPLOAD_ACCEPT =
   'image/*,video/*,audio/*,.txt,.md,.markdown,.srt,.vtt,.json,.csv,.fountain,.glb,.gltf,.obj,.stl,.3mf';
 
-export const HOME_IMPORT_ACCEPT = `${ASSET_UPLOAD_ACCEPT},.zip,.opendesign-tv.zip,.opentv.zip,.odtv`;
+export const PROJECT_IMPORT_ACCEPT = ['.zip', ...BRAND.legacy.archiveExtensions.map(ext => '.' + ext)].join(',');
+export const HOME_IMPORT_ACCEPT = `${ASSET_UPLOAD_ACCEPT},${PROJECT_IMPORT_ACCEPT}`;
 
 function extractExt(filename: string): string {
   const base = filename.trim().split(/[\\/]/).pop() ?? '';
@@ -344,8 +346,14 @@ export function isNodeAssetUploading(
   return node?.data.uploadState === 'uploading';
 }
 
+export function projectArchiveExtension(filename: string) {
+  const lower = filename.toLowerCase();
+  const ext = BRAND.legacy.archiveExtensions.find(ext => lower.endsWith('.' + ext));
+  return ext ? '.' + ext : undefined;
+}
+
 export function isZipArchiveFile(filename: string): boolean {
-  return ['.zip', '.odtv'].includes(extractExt(filename));
+  return filename.toLowerCase().endsWith('.zip') || !!projectArchiveExtension(filename);
 }
 
 export function partitionHomeImportFiles<T extends { name: string; type?: string }>(

@@ -1,11 +1,11 @@
 ---
 name: cinematic-shot-designer
-description: Translate rough story beats, emotions, or weak drafts into camera-ready cinematography prompts (shot scale, lens, lighting motivation, camera trajectory, and OpenDesign TV model tuning) without spending generation credits.
+description: Translate rough story beats, emotions, or weak drafts into camera-ready cinematography prompts (shot scale, lens, lighting motivation, camera trajectory, and OpenTV model tuning) without spending generation credits.
 ---
 
 # Cinematic Shot Designer (电影镜头语言设计师)
 
-Turn a plain scene idea, emotional beat, or draft prompt into precise, model-executable camera direction tailored to OpenDesign TV's image and video models.
+Turn a plain scene idea, emotional beat, or draft prompt into precise, model-executable camera direction tailored to OpenTV's image and video models.
 
 ## 1. Execution & Cost Boundary
 
@@ -21,7 +21,7 @@ Identify which deliverable the user needs before drafting:
 3. **3–6 Shot Sequence**: Continuous spatial axis (180-degree rule), eye-line match, shot-size progression, and cut triggers.
 4. **Prompt Diagnosis**: Keep the user's subject/dialogue intact; list concrete issues (vague emotion words, contradictory camera moves, missing light source) and provide a drop-in rewrite.
 
-Consult `references/camera-grammar.md` for shot-scale, lens, lighting, and OpenDesign TV preset mappings (`cam-dolly-in-closeup`, `cam-orbit-hero`, `cam-handheld-chase`, `cam-crane-reveal`, `comp-dutch-suspense`, `comp-low-angle-hero`).
+Consult `references/camera-grammar.md` for shot-scale, lens, lighting, and OpenTV preset mappings (`cam-dolly-in-closeup`, `cam-orbit-hero`, `cam-handheld-chase`, `cam-crane-reveal`, `comp-dutch-suspense`, `comp-low-angle-hero`).
 
 ## 3. Emotion-to-Camera Translation Rules
 
@@ -37,7 +37,7 @@ Replace abstract emotion labels ("sad", "tense", "epic") with observable physica
 ## 4. Deliverable Contract
 
 Always deliver cleanly structured sections:
-1. **Intent & Format**: Aspect ratio (`9:16` / `16:9`), duration, recommended OpenDesign TV model & preset IDs.
+1. **Intent & Format**: Aspect ratio (`9:16` / `16:9`), duration, recommended OpenTV model & preset IDs.
 2. **Director's Breakdown**: Subject, environment, light motivation, lens/framing, camera trajectory.
 3. **Ready-to-Paste Prompts**: Separate `Keyframe Image Prompt` and `Motion Video Prompt` (keeping visual wording concrete and concise).
 4. **Optional Next Step**: Ask if the user wants to write these prompts onto canvas nodes (`opentv_add_node` / `opentv_update_node`) before running any generation.

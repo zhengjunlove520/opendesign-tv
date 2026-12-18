@@ -8,6 +8,7 @@ import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import {
   extractRequiredCredits,
   formatUserError,
+  isContentSafetyError,
 } from '../web/src/utils/errorDisplay.ts';
 
 describe('createOpenDesignTaskFailureError', () => {
@@ -269,5 +270,50 @@ describe('formatUserError', () => {
       formatUserError('OpenDesign account changed. Check the account before running again.', 'zh-CN'),
       '登录状态已变更，请刷新账号状态后重试',
     );
+    assert.equal(
+      formatUserError(
+        'OpenDesign video submit HTTP 400: {"error":"invalid_request","message":"[code=invalid_request] The request is invalid. Please check the request parameters."}',
+        'zh-CN',
+        { context: 'node' },
+      ),
+      '生成模式或参数与当前模型不兼容，请检查所选模式、输入素材或切换模型后重试',
+    );
+  });
+});
+
+describe('OPEND-7565: content moderation rejections show a clear message', () => {
+  const body = JSON.stringify({ error: { code: 'content_policy_violation', message: 'InputImageSensitiveContentDetected.PrivacyInformation' } });
+  const messages = [
+    new OpenDesignMediaError('video', 400, body).message,
+    new OpenDesignMediaError('video', 403, body).message,
+    createOpenDesignTaskFailureError('video', 'failed', { code: 'content_policy_violation', message: 'rejected' }, ' (task_id=vwt_x)').message,
+    createOpenDesignTaskFailureError('video', 'failed', { code: 'input_policy', message: 'The input image may contain real person.' }).message,
+    createOpenDesignTaskFailureError('video', 'failed', { code: 'InputImageSensitiveContentDetected.PrivacyInformation' }).message,
+  ];
+  for (const [index, message] of messages.entries()) {
+    it(`maps rejection ${index + 1} to the content safety message`, () => {
+      assert.equal(formatUserError(message, 'zh-CN', { context: 'node' }), '内容未通过审核，请修改提示词或更换参考图。');
+      assert.equal(formatUserError(message, 'en-US', { context: 'node' }),
+        'Content review failed. Edit the prompt or replace the reference image.');
+    });
+  }
+});
+
+describe('OPEND-7565: one content safety check for canvas, adaptation and server', () => {
+  it('recognizes moderation and input-image privacy codes, and nothing else', () => {
+    for (const text of ['content_policy_violation', 'input_policy', 'InputImageSensitiveContentDetected.PrivacyInformation', 'moderation_blocked']) {
+      assert.equal(isContentSafetyError(text), true, text);
+    }
+    for (const text of ['tier_limit_exceeded', 'server_busy', 'fetch failed', 'needs_reconciliation', 'request_state_unknown']) {
+      assert.equal(isContentSafetyError(text), false, text);
+    }
+  });
+  it('treats a 403 input-image rejection as moderation, not a plan limit', () => {
+    for (const code of ['input_policy', 'InputImageSensitiveContentDetected.PrivacyInformation']) {
+      const err = new OpenDesignMediaError('video', 403, JSON.stringify({ error: { code } }));
+      assert.equal(err.billing, undefined, code);
+      assert.equal(err.limitCode, undefined, code);
+      assert.equal(err.message, '内容未通过审核，请调整后再试。', code);
+    }
   });
 });

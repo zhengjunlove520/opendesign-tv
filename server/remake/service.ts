@@ -1,3 +1,4 @@
+import { GenerationTrace } from '../generation-tracking.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -20,7 +21,6 @@ import { REPO_ROOT } from '../paths.ts';
 import { buildAssetUrl, mimeTypeFromFilename, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import type { MediaGenerationResult, ProviderService } from '../providers/store.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
-import { resolveTrackingBillingRoute } from '../../shared/tracking-config.ts';
 import { cropFaceRegion, detectAndClusterFaces, isFaceDetectionAvailable } from './face-detect.ts';
 import { checkSize, downloadVideo, findYtDlp, RemakeError, VIDEO_EXTENSIONS } from './url-ingest.ts';
 
@@ -480,43 +480,40 @@ export class RemakeService {
     const description = input.description.trim();
     if (!description) throw invalid();
     const name = input.name || description.slice(0, 32);
-    const genStartedMs = Date.now();
-    let result: MediaGenerationResult;
+    const trace = new GenerationTrace(this.tracker, {
+      workId: r?.projectId,
+      nodeType: 'image',
+      caller: 'ui',
+      runScope: 'single_node',
+      ctx: trackingCtx,
+    });
+    let result: MediaGenerationResult | undefined;
     try {
-      result = await this.providers.generateImage({
+      result = await trace.run(() => this.providers.generateImage({
         model, mode: 'text-to-image', aspectRatio: input.aspectRatio ?? '9:16',
         prompt: ['Canonical studio portrait for a multi-shot casting reference. One subject, front-facing,',
           'head and upper body visible, clear even lighting, neutral background, sharp unobstructed face,',
           'consistent facial features, hair and wardrobe. No text, no collage, no watermark.', description, input.styleHint].join(' '),
+      }));
+      trace.move('save');
+      const portrait = await this.savePortrait(root, result, name, description, input.styleHint, r);
+      trace.finish({
+        model: result.modelId || model, modelProvider: result.providerId,
+        estimatedCostUsd: result.estimatedCostUsd, outcome: 'success',
       });
-      this.tracker?.trackGenerationFinished({
-        workId: r?.projectId,
-        nodeType: 'image',
-        model: result.modelId || model,
-        modelProvider: result.providerId,
-        billingRoute: resolveTrackingBillingRoute(result.providerId),
-        caller: 'ui',
-        runScope: 'single_node',
-        durationMs: Date.now() - genStartedMs,
-        estimatedCostUsd: result.estimatedCostUsd,
-        outcome: 'success',
-        ctx: trackingCtx,
-      });
+      return { ...portrait, modelUsed: result.modelId || model };
     } catch (error) {
-      this.tracker?.trackGenerationFinished({
-        workId: r?.projectId,
-        nodeType: 'image',
-        model,
-        billingRoute: resolveTrackingBillingRoute(model.startsWith('opendesign:') ? 'opendesign-account' : undefined),
-        caller: 'ui',
-        runScope: 'single_node',
-        durationMs: Date.now() - genStartedMs,
-        outcome: 'failure',
-        error,
-        ctx: trackingCtx,
+      trace.finish({
+        model: result?.modelId || model, modelProvider: result?.providerId,
+        estimatedCostUsd: result?.estimatedCostUsd, outcome: 'failure', error,
       });
-      reportPortraitFailure(error);
+      if (!result) reportPortraitFailure(error);
+      throw error;
     }
+  }
+
+  private async savePortrait(root: string, result: MediaGenerationResult, name: string,
+    description: string, styleHint?: string, r?: RecordV2) {
     const output = result.outputs[0];
     if (!output?.buffer.length) throw invalidMedia();
     const id = 'cast-' + randomUUID();
@@ -530,7 +527,7 @@ export class RemakeService {
     };
     const material = await this.serial('materials', () => this.store.createUserMaterial({
       name, nameEn: name, description, promptSnippet: description, category: 'character', tags: ['remake', id],
-      characterSheet: { appearance: description, wardrobe: input.styleHint || '' },
+      characterSheet: { appearance: description, wardrobe: styleHint || '' },
     })).catch(() => null);
     if (material) item.materialId = material.id;
     await writeJsonAtomic(path.join(root, id + '.json'), item);
@@ -538,7 +535,7 @@ export class RemakeService {
       id: randomUUID(), source: 'generated', name, description, photoUrl: item.imageUrl, libraryItemId: id, createdAt: now(),
     };
     if (r) await this.charge(r, 'imageCalls', result.estimatedCostUsd);
-    return { member, item, modelUsed: result.modelId || model };
+    return { member, item };
   }
 
   private async actorItem(input: SwapActorInput) {
@@ -1244,8 +1241,15 @@ export class RemakeService {
     const resolve = (p: string) => this.store.resolveAssetAbsolutePath(r.projectId, p);
     const kind = phase === 'keyframes' ? 'image' : phase === 'tts' ? 'audio' : 'video';
     const requestedModel = r[`${kind}Model`];
-    const startedMs = Date.now();
-    let result: MediaGenerationResult;
+    const trace = new GenerationTrace(this.tracker, {
+      workId: r.projectId,
+      nodeType: kind,
+      caller: 'ui',
+      runScope: 'workflow',
+      ctx: trackingCtx,
+    });
+    let estimatedCostUsd: number | undefined;
+    let result: MediaGenerationResult | undefined;
     try {
       if (kind === 'image') {
         let plan = keyframePlan(r, shot);
@@ -1254,58 +1258,51 @@ export class RemakeService {
           const referenceImages: Array<string | Buffer> = await Promise.all(plan.paths.map(resolve));
           if (previous) referenceImages.splice(1, 0, previous);
           signal.throwIfAborted();
-          result = await this.providers.generateImage({
+          result = await trace.run(() => this.providers.generateImage({
             model: r.imageModel, prompt: plan.prompt, aspectRatio: r.aspectRatio, referenceImages, signal,
-          });
+          }));
+          const cost = result.estimatedCostUsd;
+          estimatedCostUsd = (estimatedCostUsd ?? 0) + cost;
+          trace.batchCompleted(estimatedCostUsd);
           if (plan.next === null) break;
           previous = result.outputs[0]?.buffer;
           if (!previous?.length) throw invalidMedia();
-          await this.serial('assets-' + r.projectId, () => this.charge(r, 'imageCalls', result.estimatedCostUsd));
+          await this.serial('assets-' + r.projectId, () => this.charge(r, 'imageCalls', cost));
           plan = keyframePlan(r, shot, plan.next);
         }
       } else if (kind === 'audio') {
         if (!r.audioModel) throw new Error('No TTS provider');
-        result = await this.providers.generateAudio({
+        result = await trace.run(() => this.providers.generateAudio({
           model: r.audioModel, voice: r.voiceId || undefined, prompt: shot.dialogue, signal,
-        });
+        }));
       } else {
         if (shot.keyframeStatus !== 'completed' || !shot.cloneFrameUrl) throw new Error('Missing generated frame');
         const image = await resolve(shot.cloneFrameUrl);
         signal.throwIfAborted();
         const preferredRes = /happywan/i.test(r.videoModel) ? undefined : /magi-2/i.test(r.videoModel) ? '1080p' : '720p';
-        result = await this.providers.generateVideo({
+        result = await trace.run(() => this.providers.generateVideo({
           model: r.videoModel, prompt: motionPrompt(r, shot), image,
           duration: duration(shot, r.videoModel), aspectRatio: r.aspectRatio, resolution: preferredRes, signal,
-        });
+        }));
       }
-      this.tracker?.trackGenerationFinished({
-        workId: r.projectId,
-        nodeType: kind,
-        model: result.modelId || requestedModel,
-        modelProvider: result.providerId,
-        billingRoute: resolveTrackingBillingRoute(result.providerId),
-        caller: 'ui',
-        runScope: 'workflow',
-        durationMs: Date.now() - startedMs,
-        estimatedCostUsd: result.estimatedCostUsd,
-        outcome: 'success',
-        ctx: trackingCtx,
+      estimatedCostUsd ??= result.estimatedCostUsd;
+      trace.move('save');
+      await this.saveGenerated(r, shot, kind, result);
+      trace.finish({
+        model: result.modelId || requestedModel, modelProvider: result.providerId,
+        estimatedCostUsd, outcome: 'success',
       });
     } catch (error) {
-      this.tracker?.trackGenerationFinished({
-        workId: r.projectId,
-        nodeType: kind,
-        model: requestedModel,
-        billingRoute: resolveTrackingBillingRoute(requestedModel?.startsWith('opendesign:') ? 'opendesign-account' : undefined),
-        caller: 'ui',
-        runScope: 'workflow',
-        durationMs: Date.now() - startedMs,
-        outcome: signal.aborted ? 'cancelled' : 'failure',
-        error,
-        ctx: trackingCtx,
+      trace.finish({
+        model: result?.modelId || requestedModel, modelProvider: result?.providerId,
+        estimatedCostUsd, outcome: signal.aborted ? 'cancelled' : 'failure', error,
       });
       throw error;
     }
+  }
+
+  private async saveGenerated(r: RecordV2, shot: Shot, kind: 'image' | 'audio' | 'video', result: MediaGenerationResult) {
+    const resolve = (p: string) => this.store.resolveAssetAbsolutePath(r.projectId, p);
     // Once a provider returns, finish recording the paid output even if cancelled.
     const output = result.outputs[0];
     if (!output?.buffer.length) throw invalidMedia();
@@ -1371,9 +1368,9 @@ export class RemakeService {
   private async stitch(run: Run) {
     const { job, record: r, abort, trackingCtx } = run;
     const resolve = (p: string) => this.store.resolveAssetAbsolutePath(r.projectId, p);
-    const startedMs = Date.now();
     job.phase = 'stitch';
     await this.save(r);
+    const finishExport = this.tracker?.startExport({ workId: r.projectId, exportKind: 'video_stitch', ctx: trackingCtx });
     try {
       await temporary(async dir => {
         const clips = await Promise.all(r.shots.map(async s => {
@@ -1408,30 +1405,9 @@ export class RemakeService {
         r.usage.reusedOriginalShots = r.shots.filter(s => s.keepOriginal).length;
         job.completedUnits++;
       });
-      this.tracker?.trackExportFinished({
-        workId: r.projectId,
-        exportKind: 'video_stitch',
-        format: 'mp4',
-        caller: 'ui',
-        durationMs: Date.now() - startedMs,
-        outcome: 'success',
-        clipCount: r.shots.length,
-        hasSubtitles: false,
-        ctx: trackingCtx,
-      });
+      finishExport?.({ outcome: 'success', clipCount: r.shots.length, hasSubtitles: false });
     } catch (error) {
-      this.tracker?.trackExportFinished({
-        workId: r.projectId,
-        exportKind: 'video_stitch',
-        format: 'mp4',
-        caller: 'ui',
-        durationMs: Date.now() - startedMs,
-        outcome: abort.signal.aborted ? 'cancelled' : 'failure',
-        clipCount: r.shots.length,
-        hasSubtitles: false,
-        error,
-        ctx: trackingCtx,
-      });
+      finishExport?.({ outcome: abort.signal.aborted ? 'cancelled' : 'failure', clipCount: r.shots.length, hasSubtitles: false, error });
       throw error;
     }
   }

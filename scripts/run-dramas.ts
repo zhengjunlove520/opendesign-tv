@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -433,7 +434,7 @@ async function runCase2CyberChangan(baseUrl: string, examplesDir: string, ffmpeg
   );
 
   const agentPrompt = [
-    '你在当前 OpenDesign TV 本地项目目录工作。请直接完成以下两个本地文件写入任务（不要调用网络或生成媒体，只编排工作流文件）：',
+    `你在当前 ${BRAND.displayName} 本地项目目录工作。请直接完成以下两个本地文件写入任务（不要调用网络或生成媒体，只编排工作流文件）：`,
     '1. 创建 `assets/scripts/cyber-changan-story.md`，写入一部 2 个分镜的 16:9 国风赛博漫剧《赛博长安》剧本（唐代朱雀大街悬浮霓虹飞檐、机械机关雀与唐装女侠客沈星河）。',
     '2. 更新 `canvases/canvas-1.canvas.json`（保留 id="canvas-1", projectId="comic-drama-cyber-changan"），在 nodes 和 edges 中编排以下 7 个已连接节点（status 全设为 "idle"）：',
     '   - `changan-text` (type: "text", outputText 为剧本梗概)',

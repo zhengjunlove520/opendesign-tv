@@ -1,6 +1,8 @@
 name: Windows PR tests
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
@@ -8,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-tests-${{ github.event.pull_request.number }}
+  group: windows-tests-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -29,7 +31,7 @@ jobs:
           persist-credentials: false
       - id: diff
         run: |
-          if git diff --quiet --no-renames HEAD^1 HEAD -- \
+          if [[ "$GITHUB_EVENT_NAME" != merge_group ]] && git diff --quiet --no-renames HEAD^1 HEAD -- \
             desktop server shared packages/opentv mcp integrations/dsh \
             package.json package-lock.json scripts/local-h3 scripts/windows-signing \
             'scripts/*mcp.ts' 'scripts/test-*.mjs' tests/agents tests/agent-models tests/fixtures \
@@ -38,7 +40,9 @@ jobs:
             'tests/agent-*.test.ts' 'tests/pi-*.test.ts' 'tests/project-*.test.ts' \
             'tests/media-*.test.ts' 'tests/ffmpeg-*.test.ts' tests/unit.test.ts \
             tests/desktop-credentials.test.ts tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts tests/desktop-watchdog.test.ts \
+            tests/desktop-tools.test.ts tests/http-shutdown.test.ts tests/media-processes.test.ts \
             tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts \
+            .github/scripts/check-harness.sh tests/check-harness.test.ts \
             .github/workflows/pr-desktop-preview.yml .github/scripts/desktop-preview.ts \
             scripts/ci/preview-plane.ts tests/desktop-preview.test.ts \
             tests/dsh-integration.test.ts tests/local-h3.test.ts .github/workflows/windows-tests.yml \
@@ -91,13 +95,22 @@ jobs:
           "FFMPEG_PATH=$bin\ffmpeg.exe" >> $env:GITHUB_ENV
           "FFPROBE_PATH=$bin\ffprobe.exe" >> $env:GITHUB_ENV
 
+      - name: Prepare test diagnostics
+        run: New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/test-results"
       - name: Desktop update tests
-        run: npm --prefix desktop run test:updates
+        run: |
+          npm --prefix desktop run test:updates 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/test-results/desktop-updates.log"
+          exit $LASTEXITCODE
       - name: Desktop tool tests
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
-        run: npm --prefix desktop run test:tools
+        run: |
+          npm --prefix desktop run test:tools 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/test-results/desktop-tools.log"
+          exit $LASTEXITCODE
       - name: Desktop startup tests
-        run: node --experimental-strip-types --test desktop/scripts/startup.test.mjs
+        run: >-
+          node --experimental-strip-types --test --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=tap "--test-reporter-destination=$env:RUNNER_TEMP/test-results/startup.tap"
+          desktop/scripts/startup.test.mjs
       - name: Build desktop for startup and size budgets
         run: npm --prefix desktop run build
       - name: Check desktop startup and size budgets
@@ -106,15 +119,19 @@ jobs:
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: >-
           node --experimental-strip-types --test --test-concurrency=4 --test-timeout=120000
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=tap "--test-reporter-destination=$env:RUNNER_TEMP/test-results/server.tap"
           tests/unit.test.ts tests/desktop-credentials.test.ts tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts tests/desktop-watchdog.test.ts
+          tests/desktop-tools.test.ts tests/http-shutdown.test.ts tests/media-processes.test.ts
           tests/project-asset-index.test.ts tests/project-import.test.ts tests/project-share-bundle.test.ts
           tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts
           tests/media-input-validation.test.ts tests/media-recovery.test.ts tests/ffmpeg-burn-subtitles.test.ts
           tests/agent-acp-mcp.test.ts tests/agent-stdio.test.ts tests/agent-hermes.test.ts
-          tests/dsh-integration.test.ts tests/local-h3.test.ts tests/desktop-preview.test.ts
+          tests/dsh-integration.test.ts tests/local-h3.test.ts tests/desktop-preview.test.ts tests/check-harness.test.ts
       - name: Offline agents and agent models
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         env:
+          OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
           OPENTV_AGENT_MODELS: '1'
           OPENTV_TEST_CONCURRENCY: '4'
           HOME: ${{ runner.temp }}/opentv-home
@@ -142,3 +159,17 @@ jobs:
           node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/test-offline.mjs --agents
+      - name: Report offline test history
+        if: ${{ !cancelled() && steps.media.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/offline-history
+        with:
+          suite: windows-agents
+      - name: Upload Windows test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-windows-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

@@ -1,6 +1,6 @@
 {
-  "name": "OpenDesign TV — 开源 AI 短剧与漫剧无限画布工作站",
-  "short_name": "OpenDesign TV",
+  "name": "OpenTV — 开源 AI 短剧与漫剧无限画布工作站",
+  "short_name": "OpenTV",
   "description": "Higgsfield & LibTV 开源替代（opendesign.tv）：基于 Code-to-Everything 的 AI 视频、短剧与漫剧无限画布工作站，结合 GPT 6.3 Astra / Codex / Antigravity 与 MiniMax H3 / HappyWan / MAGI-2 低成本多模态模型。",
   "start_url": "/",
   "scope": "/",

@@ -506,6 +506,27 @@ describe('shared/canvas-ports', () => {
       deduped.edges.map((e) => e.id),
       ['e-dup-1'],
     );
+
+    // Switching from reference-to-video to image-to-video promotes the first ref_image edge to first_frame
+    const refOnlyEdges: CanvasEdge[] = [
+      makeEdge('e-ref-only', imgA.id, vidI2v.id, 'out_image', 'ref_image'),
+      makeEdge('e-prompt-2', txt.id, vidI2v.id, 'out_text', 'prompt'),
+    ];
+    const promoted = reconcileEdgesForNodeMode(vidI2v, refOnlyEdges, nodesById);
+    assert.equal(promoted.remappedCount, 1);
+    assert.equal(promoted.removedCount, 0);
+    assert.equal(promoted.edges.find((e) => e.id === 'e-ref-only')?.targetHandle, 'first_frame');
+    assert.equal(promoted.edges.find((e) => e.id === 'e-prompt-2')?.targetHandle, 'prompt');
+
+    // Keeps ref_image intact when first_frame is already occupied by another edge
+    const withFirstAndRef: CanvasEdge[] = [
+      makeEdge('e-ff', imgA.id, vidI2v.id, 'out_image', 'first_frame'),
+      makeEdge('e-ref', imgB.id, vidI2v.id, 'out_image', 'ref_image'),
+    ];
+    const preserved = reconcileEdgesForNodeMode(vidI2v, withFirstAndRef, nodesById);
+    assert.equal(preserved.remappedCount, 0);
+    assert.equal(preserved.edges.find((e) => e.id === 'e-ff')?.targetHandle, 'first_frame');
+    assert.equal(preserved.edges.find((e) => e.id === 'e-ref')?.targetHandle, 'ref_image');
   });
 });
 

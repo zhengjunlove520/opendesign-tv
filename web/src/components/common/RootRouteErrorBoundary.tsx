@@ -2,12 +2,21 @@ import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiHome4Line from 'open-design-ui/icons/home-4-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
+import React from 'react';
 import { useRouteError } from 'react-router';
+import { recordClientDiagnosticError } from '../../diagnostics/clientDiagnostics';
 import { useAppStore } from '../../store/useAppStore';
 import { isChunkLoadError } from '../../utils/lazyWithRetry';
 
 export function RootRouteErrorBoundary() {
   const error = useRouteError();
+  const reported = React.useRef<{ error: unknown } | null>(null);
+  React.useEffect(() => {
+    if (reported.current && Object.is(reported.current.error, error)) return;
+    reported.current = { error };
+    recordClientDiagnosticError({ kind: 'route_boundary', error, routeTemplate: '/' });
+  }, [error]);
+
   const isZh = useAppStore((s) => s.locale === 'zh-CN');
   const chunkError = isChunkLoadError(error);
   const message =

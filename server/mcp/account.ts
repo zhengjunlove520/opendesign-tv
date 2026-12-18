@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { KeychainUnavailableError } from '../providers/desktop-secrets.ts';
 import { authorizationUrl, isLoginPending } from '../providers/opendesign.ts';
 import type { McpDeps } from './tools.ts';
@@ -8,8 +9,8 @@ function chinese(deps: McpDeps): boolean {
 
 export function accountHint(deps: McpDeps): string {
   return chinese(deps)
-    ? '调用 opentv_account_login 登录 OpenDesign，或在 OpenDesign TV 设置 → 模型供应商（/settings/providers）配置自带 API Key。'
-    : 'Call opentv_account_login to sign in to OpenDesign, or add your own API key in OpenDesign TV Settings → Model Providers (/settings/providers).';
+    ? `调用 opentv_account_login 登录 OpenDesign，或在 ${BRAND.displayName} 设置 → 模型供应商（/settings/providers）配置自带 API Key。`
+    : `Call opentv_account_login to sign in to OpenDesign, or add your own API key in ${BRAND.displayName} Settings → Model Providers (/settings/providers).`;
 }
 
 export function needsLogin(error: unknown): boolean {
@@ -48,8 +49,8 @@ export async function accountResult(deps: McpDeps, login: boolean) {
   ]).catch(error => {
     if (error instanceof KeychainUnavailableError) throw error;
     throw new Error(zh
-      ? '本地 OpenDesign 账号服务不可用，请检查 vela 和 OpenDesign TV 配置后重试。'
-      : 'Local OpenDesign account service unavailable. Check vela and your OpenDesign TV configuration, then retry.');
+      ? `本地 OpenDesign 账号服务不可用，请检查 vela 和 ${BRAND.displayName} 配置后重试。`
+      : `Local OpenDesign account service unavailable. Check vela and your ${BRAND.displayName} configuration, then retry.`);
   });
 
   if (account.credentialError) throw new KeychainUnavailableError();

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
 
@@ -7,10 +7,11 @@ type Stream = typeof streams[number];
 const levels = ['debug', 'info', 'warn', 'error'] as const;
 type Level = typeof levels[number];
 export const maxBytes = 2 * 1024 * 1024;
-export const logFiles = [
-  ...streams.flatMap(stream => [stream + '.log', stream + '.previous.log']),
-  'sidecar.1.log', 'sidecar.2.log',
-];
+const previousLog = (stream: Stream) => stream + '.previous.log';
+export const sidecarRotations = ['sidecar.1.log', 'sidecar.2.log'];
+export const rotations = [...streams.map(stream => stream + '.1.log'), sidecarRotations[1]];
+export const archivedLogFiles = [...streams.map(previousLog), ...rotations];
+export const logFiles = [...streams.map(stream => stream + '.log'), ...archivedLogFiles];
 
 export function redactDesktopText(text: string) {
   const sanitized = text.replace(/(?:https?|file):\/\/\S+|(?:[A-Za-z]:)?[/\\][^\r\n]*/gi, '[path]')
@@ -26,22 +27,32 @@ function signal(value: unknown) {
     ? String((value as NodeJS.ErrnoException).code ?? '').slice(0, 64) + ' ' + value.message.slice(0, 4096)
     : typeof value === 'string' ? value.slice(0, 4096) : '';
   const code = /\b(ENOSPC|EACCES|EPERM|EADDRINUSE|EROFS|EMFILE|ENOENT|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ECONNRESET|ENOMEM)\b/.exec(text);
-  if (code) return code[1];
-  if (/^OpenTV server listening/m.test(text)) return 'listening';
-  if (/^Differential download:/.test(text)) return 'differential';
-  if (/^Cannot download differentially/.test(text)) return 'full_fallback';
-  if (/^Checking for update/.test(text)) return 'checking';
-  if (/^Downloading update/.test(text)) return 'downloading';
-  return classifyTrackingError(text || value);
+  const phase = /^OpenTV server listening/m.test(text) ? 'listening'
+    : text.startsWith('Differential download:') ? 'differential'
+    : text.startsWith('Cannot download differentially') ? 'full_fallback'
+    : text.startsWith('Checking for update') ? 'checking'
+    : text.startsWith('Downloading update') ? 'downloading'
+    : text.startsWith('Update for version') ? 'available'
+    : text.startsWith('Update has already been downloaded') ? 'cached'
+    : undefined;
+  const error = value as { statusCode?: unknown; status?: unknown } | null;
+  const status = error?.statusCode ?? error?.status ??
+    Number(/\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?:Code)?)[:= ]+([1-5]\d\d)\b/i.exec(text)?.[1]);
+  return {
+    category: classifyTrackingError(text || value), phase, code: code?.[1],
+    status: typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined,
+  };
 }
 
 export class DesktopLogger {
   readonly dir: string;
+  private readonly correlation: string;
   private readonly threshold: number;
   private readonly limit: number;
   private readonly recent = new Map<string, number>();
 
-  constructor(dir: string, level = process.env.OPENTV_LOG_LEVEL, limit = maxBytes) {
+  constructor(dir: string, level = process.env.OPENTV_LOG_LEVEL, limit = maxBytes, correlation = '-') {
+    this.correlation = /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(correlation) ? correlation : '-';
     this.dir = dir;
     this.limit = limit;
     this.threshold = levels.includes(level as Level) ? levels.indexOf(level as Level) : 1;
@@ -51,7 +62,7 @@ export class DesktopLogger {
 
   private previous(stream: Stream) {
     try {
-      renameSync(path.join(this.dir, stream + '.log'), path.join(this.dir, stream + '.previous.log'));
+      renameSync(path.join(this.dir, stream + '.log'), path.join(this.dir, previousLog(stream)));
     } catch { /* Missing or locked. Keep appending to the original file. */ }
   }
 
@@ -67,21 +78,18 @@ export class DesktopLogger {
   log(stream: Stream, level: Level, event: string, fields?: object) {
     if (levels.indexOf(level) < this.threshold) return;
     try {
-      const line = new Date().toISOString() + ' ' + level + ' ' +
+      const line = new Date().toISOString() + ' ' + level + ' ' + stream + ' ' + this.correlation + ' ' +
         redactDesktopText(event + (fields ? ' ' + JSON.stringify(fields) : '')).slice(0, 4096) + '\n';
       const file = path.join(this.dir, stream + '.log');
       const stat = existsSync(file) ? lstatSync(file) : undefined;
       if (stat && !stat.isFile()) return;
       if (stat && stat.size + Buffer.byteLength(line) > this.limit) {
         if (stream === 'sidecar') {
-          const older = path.join(this.dir, 'sidecar.1.log');
-          if (existsSync(older)) renameSync(older, path.join(this.dir, 'sidecar.2.log'));
+          const older = path.join(this.dir, sidecarRotations[0]);
+          if (existsSync(older)) renameSync(older, path.join(this.dir, sidecarRotations[1]));
           renameSync(file, older);
         } else {
-          // Keep the previous launch intact and bound each current stream.
-          const previous = stat.size <= this.limit ? readFileSync(file) : Buffer.alloc(0);
-          const newline = previous.indexOf(10, Math.floor(previous.length / 2));
-          writeFileSync(file, newline < 0 ? '' : previous.subarray(newline + 1), { mode: 0o600 });
+          renameSync(file, path.join(this.dir, stream + '.1.log'));
         }
       }
       appendFileSync(file, line, { mode: 0o600 });
@@ -90,11 +98,12 @@ export class DesktopLogger {
 
   output(stream: 'sidecar' | 'updater', level: Level, value: unknown) {
     try {
-      const category = signal(value);
-      const key = stream + level + category;
+      const fields = signal(value);
+      const key = stream + level + JSON.stringify(fields);
       if (Date.now() - (this.recent.get(key) ?? 0) < 1000) return;
+      if (this.recent.size >= 128) this.recent.clear();
       this.recent.set(key, Date.now());
-      this.log(stream, level, 'output', { category });
+      this.log(stream, level, 'output', fields);
     } catch { /* Ignore malformed log arguments. */ }
   }
 

@@ -1,9 +1,8 @@
-import { Prism } from '@powerformer/prism-client';
+import { pricingClient } from './pricing-client.ts';
 import {
   buildFallbackPricingConfig,
   desktopPricingResourceSchema,
   parseSharedPricingRepeatTiers,
-  PRISM_DEFAULT_CHANNEL,
   PRISM_SHARED_PRICING_RESOURCE_ID,
   resolvePricingPrismEnv,
   toPrismPricingLocale,
@@ -14,7 +13,6 @@ import { goPricingWithMeta } from './go-pricing.ts';
 
 const CONFIG_CACHE_TTL_MS = 5 * 60_000;
 const CONFIG_ERROR_BACKOFF_MS = 60_000;
-const FETCH_TIMEOUT_MS = 8_000;
 
 interface ConfigCacheEntry {
   expires: number;
@@ -75,14 +73,7 @@ export async function getOpenTvPricingConfig(
   const inflight = pendingConfigs.get(cacheKey);
   if (inflight) return inflight;
 
-  const client = new Prism({
-    environment,
-    visibility: 'public',
-    channel: PRISM_DEFAULT_CHANNEL,
-    localeFetchOrder: ['direct', 'manifest', 'bundle'],
-    timeoutMs: FETCH_TIMEOUT_MS,
-    maxAttempts: 1,
-  });
+  const client = pricingClient(environment);
 
   const promise = (async (): Promise<OpenTvPricingCmsConfig> => {
     const config = buildFallbackPricingConfig(environment, prismLocale);

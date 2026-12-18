@@ -180,6 +180,7 @@ export type AgentTaskSummary = {
   messageCount: number;
   queuedCount?: number;
   lastTurnId?: string;
+  readTurnId?: string;
   activeLabel?: string;
   updatedAt: string;
   createdAt: string;

@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT } from '../paths.ts';
@@ -53,7 +54,7 @@ export function buildBreakdownSystemPrompt(opts?: { skillDir?: string }): string
 
   return [
     '你是资深爆款短剧/漫剧拉片编导与改编策划专家。',
-    '你与 OpenDesign TV 画布 Agent 共用以下拉片拆解 SOP，请严格遵守：',
+    `你与 ${BRAND.displayName} 画布 Agent 共用以下拉片拆解 SOP，请严格遵守：`,
     sopBody,
     '',
     '你的任务是把用户提供的参考短片（按时间排列的画面、可用的字幕与音画场记）或短篇故事，拆解成清晰的人物动机与戏剧因果链、人物关系、剧情冲突骨架和爆款节奏，并给出 3 套可直接落地的差异化改编建议（不要照抄原故事，而是保留核心戏剧结构做换壳/升级改编）。',
@@ -101,7 +102,7 @@ export function buildSuggestionsSystemPrompt(opts?: { skillDir?: string }): stri
 
   return [
     '你是资深爆款短剧与漫剧改编策划总监。',
-    '你与 OpenDesign TV 画布 Agent 共用以下拉片与编剧 SOP，请严格遵守：',
+    `你与 ${BRAND.displayName} 画布 Agent 共用以下拉片与编剧 SOP，请严格遵守：`,
     sopExcerpt,
     '',
     '用户对上一批改编建议不够满意，请你基于同一份原片拆解骨架与核心戏剧因果链，重新构思 3 套风格截然不同、更有新鲜感与网感的全新改编方向。',
@@ -143,8 +144,8 @@ export function buildScreenwritingSystemPrompt(opts: BuildScreenwritingPromptOpt
     '每镜 durationSec 按该镜表演动作、对白停顿与反应节奏合理填写正整数秒数（不套用僵化固定时长，实际模型上限由系统动态适配）';
 
   return [
-    '你是 OpenDesign TV 顶级 AI 短剧总导演兼改编编剧。',
-    '你与 OpenDesign TV 画布 Agent 共用以下编剧与导演 SOP，请严格执行：',
+    `你是 ${BRAND.displayName} 顶级 AI 短剧总导演兼改编编剧。`,
+    `你与 ${BRAND.displayName} 画布 Agent 共用以下编剧与导演 SOP，请严格执行：`,
     sharedSop,
     '',
     ...(opts.liveAction

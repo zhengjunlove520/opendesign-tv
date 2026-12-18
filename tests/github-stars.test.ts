@@ -1,6 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGithubStarsRelay, failureCooldown, OPENTV_STARS_REPOSITORY } from '../server/github-stars.ts';
+import { BRAND, brandViteDefine } from '../shared/brand.ts';
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
+
+test('repository links and star requests follow the Vite override without using the default relay', async t => {
+  assert.equal(OPENTV_STARS_REPOSITORY, BRAND.repositorySlug);
+  const plain = await createTestViteModuleLoader(t, { configFile: false });
+  const fallback = await plain.ssrLoadModule('/web/src/utils/githubRepository.ts');
+  assert.equal(fallback.OPENTV_GITHUB_REPOSITORY, `https://github.com/${BRAND.repositorySlug}`);
+  const vite = await createTestViteModuleLoader(t, { define: brandViteDefine({ GITHUB_REPOSITORY: 'example/studio' }) });
+  const client = await vite.ssrLoadModule('/src/utils/githubRepository.ts');
+  assert.equal(client.OPENTV_GITHUB_REPOSITORY, 'https://github.com/example/studio');
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return Response.json({ stargazers_count: 73 });
+  });
+  assert.equal(await client.readRepositoryStars(), 73);
+  assert.deepEqual(calls, ['https://api.github.com/repos/example/studio']);
+});
+
+test('forks never fall back to the default star snapshot and honor an explicit snapshot including zero', async t => {
+  const load = async (slug: string, snapshot: string) => {
+    const vite = await createTestViteModuleLoader(t, {
+      define: { ...brandViteDefine({ GITHUB_REPOSITORY: slug }), 'import.meta.env.VITE_OPENTV_GITHUB_STARS': JSON.stringify(snapshot) },
+    });
+    return vite.ssrLoadModule('/src/utils/githubRepository.ts');
+  };
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline'); });
+  const fork = await load('example/studio', '');
+  assert.equal(fork.peekRepositoryStars(), undefined);
+  assert.equal(await fork.readRepositoryStars(), undefined);
+  assert.equal((await load('example/studio', '0')).peekRepositoryStars(), 0);
+  assert.equal((await load(BRAND.repositorySlug, '')).peekRepositoryStars(), 6);
+});
 
 test('github stars relay caches successful fetches and honors refresh window', async () => {
   let calls = 0;

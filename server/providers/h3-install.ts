@@ -10,13 +10,19 @@ import { freeVideo, launchFreeVideo } from './h3-freevideo.ts';
 import { bundledH3, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
 import { prepareWeights, totalWeightBytes } from './h3-weights.ts';
 import { clearLocalH3DoctorCache } from './local-video.ts';
+import {
+  prepareH3NcnnBinary,
+  prepareH3NcnnWeights,
+  totalH3NcnnWeightBytes,
+} from './h3-ncnn-install.ts';
 import type { ProviderService } from './store.ts';
 
 export interface H3Options {
   mirror?: 'default' | 'cn';
-  engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
+  engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c' | 'h3-ncnn';
   port?: number;
   modelFolder?: string;
+  roughMode?: 0 | 1 | 2 | 3;
 }
 
 interface LaunchStatus {
@@ -114,6 +120,35 @@ async function setup(
     }
   }
   if (engine === 'comfyui') throw new Error('Start ComfyUI, then rescan Local H3.');
+  if (engine === 'h3-ncnn') {
+    const bin = await prepareH3NcnnBinary(dir, signal, (n) => {
+      status.progressDetail = `Binary ${Math.round(n / 2 ** 20)} MiB`;
+    }, log);
+    const modelDir = await prepareH3NcnnWeights(
+      dir,
+      opts.modelFolder,
+      mirror,
+      signal,
+      progress(totalH3NcnnWeightBytes),
+      log,
+    );
+    log(`Verified h3-ncnn-vulkan binary (${bin}) and BF16 weights (${modelDir}).`);
+    status.cancellable = false;
+    const notesParts = ['engine=h3-ncnn', `h3ncnnBin=${bin}`, `h3ncnnModelDir=${modelDir}`];
+    if (opts.roughMode !== undefined) notesParts.push(`h3ncnnRoughMode=${opts.roughMode}`);
+    await providers.upsertProvider({
+      id: 'local-minimax-h3',
+      kind: 'local-video',
+      name: 'Local MiniMax H3 (Free)',
+      enabled: true,
+      baseUrl: `h3ncnn://${modelDir}`,
+      notes: notesParts.join('; '),
+      defaultVideoModel: 'local/minimax-h3-fl2va',
+      defaultImageModel: 'local/minimax-h3-image',
+    });
+    log('Connected to h3-ncnn');
+    return;
+  }
   if (engine === 'h3c' || (engine === 'auto' && process.platform === 'darwin')) {
     if (!hasBundledH3() || process.arch !== 'arm64' || os.totalmem() < 24 * 1024 ** 3 || parseInt(os.release(), 10) < 24) {
       throw new Error('Use a signed Apple Silicon desktop build with 24 GB of memory or more and macOS 15 or newer for h3.c.');
@@ -145,7 +180,15 @@ async function setup(
   log('Still waiting for FreeVideo. Rescan and connect once the service is ready.');
 }
 
+// The HTTP route, MCP tools and embedded agent share this provider instance.
+const installPolicies = new WeakMap<ProviderService, () => boolean>();
+
+export function setLocalH3InstallPolicy(providers: ProviderService, enabled: () => boolean) {
+  installPolicies.set(providers, enabled);
+}
+
 export function startLocalH3(providers: ProviderService, options: H3Options = {}) {
+  if (installPolicies.get(providers)?.() === false) throw new Error('Local H3 setup is temporarily disabled');
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Expected H3 options object');
   if (engines.has(providers)) {
     return { started: true, alreadyRunning: true, command: 'FreeVideo', logPath: logPath(), message: 'FreeVideo already launched' };
@@ -154,10 +197,11 @@ export function startLocalH3(providers: ProviderService, options: H3Options = {}
     const { command, logPath } = active.status;
     return { started: true, alreadyRunning: true, command, logPath, message: 'H3 setup already running' };
   }
-  const { port, engine, modelFolder, mirror } = options;
+  const { port, engine, modelFolder, mirror, roughMode } = options;
   if ((port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) ||
-      (engine !== undefined && !['auto', 'h3c', 'comfyui', 'freevideo'].includes(engine)) ||
+      (engine !== undefined && !['auto', 'h3c', 'h3-ncnn', 'comfyui', 'freevideo'].includes(engine)) ||
       (mirror !== undefined && mirror !== 'default' && mirror !== 'cn') ||
+      (roughMode !== undefined && (!Number.isInteger(roughMode) || roughMode < 0 || roughMode > 3)) ||
       (modelFolder !== undefined && (typeof modelFolder !== 'string' || !path.isAbsolute(modelFolder)))) {
     throw new Error('Invalid H3 installation options');
   }

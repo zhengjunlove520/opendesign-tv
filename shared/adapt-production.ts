@@ -1,6 +1,7 @@
-import type { AdaptedCharacterSpec, AdaptedSceneSpec, AdaptedShotSpec } from './remake-types.ts';
+import { isPortraitRestricted } from './portrait-policy.ts';
+import type { AdaptDraft, AdaptedCharacterSpec, AdaptedSceneSpec, AdaptedShotSpec } from './remake-types.ts';
 import type { AdaptProductionSettings, CanvasEdge, CanvasNode, ModelDescriptor } from './types.ts';
-import { canonicalizeImageMode, getActiveImageProfiles } from './model-capabilities.ts';
+import { canonicalizeImageMode, canonicalizeVideoMode, getActiveImageProfiles } from './model-capabilities.ts';
 import { castVoices } from './speech-voices.ts';
 import { sceneSound } from './scene-dialogue.ts';
 import { preferredSceneModel, episodeLimitWarning, planShotTiming, shootingDurations, supportsTimedTakes } from './adapt-timing.ts';
@@ -31,22 +32,48 @@ export function adaptationModels(models: ModelDescriptor[]) {
   const available = models.filter(m => m.available !== false);
   return {
     imageModel: available.filter(m => m.modality === 'image' && m.supportsReferenceImages !== false),
-    videoModel: available.filter(m => m.modality === 'video' &&
-      (m.supportsReferenceImages || m.supportedModes?.includes('image-to-video') ||
-        (m.supportsReferenceImages == null && !m.supportedModes?.length))),
+    // A reference-only generator cannot consume the first frame wired by adaptation.
+    videoModel: available.filter(m => m.modality === 'video' && (m.supportedModes?.length
+      ? m.supportedModes.some(mode => canonicalizeVideoMode(mode) === 'image-to-video')
+      : m.supportsReferenceImages !== false)),
     audioModel: available.filter(m => m.modality === 'audio' &&
       (m.supportedModes?.includes('text-to-speech') ||
         (!m.supportedModes?.length && /tts|speech|voiceover/i.test(m.id)))),
   };
 }
 
+// Adaptation composes a new first frame from cast and scene assets. An
+// eligible original portrait does not confer its trust on the edited frame.
+export function hasLiveCast(draft?: Pick<AdaptDraft, 'visualStyle' | 'shots'> | null) {
+  return draft?.visualStyle === LIVE_ACTION_STYLE && draft.shots.some(shot => shot.characterIds.length > 0);
+}
+
+export function editedPortraitRisk(model: ModelDescriptor | string, liveCast: boolean, direct?: boolean) {
+  return liveCast && !direct && isPortraitRestricted(model);
+}
+
+// At script time the cast and take structure are unknown. Prefer models
+// that can carry a recurring cast without losing dialogue or input support.
+// A single continuous take may still use text-to-video, so recheck once
+// the script and the actual frame path have been chosen.
+export function recommendScriptVideo(models: ModelDescriptor[], liveAction: boolean, preferredId?: string) {
+  if (liveAction) {
+    const planned = { liveCast: true, requireFrames: true, preferredId };
+    const anchored = recommendProductionVideo(models, { ...planned, requireAudio: true }) ??
+      recommendProductionVideo(models, planned);
+    if (anchored) return anchored;
+  }
+  return recommendProductionVideo(models, { preferredId });
+}
+
 // Resolve once for the whole script. Never switch an accepted plan at dispatch.
 export function recommendProductionVideo(models: ModelDescriptor[], constraints: {
   durations?: number[]; direct?: boolean; requireFrames?: boolean; requireAudio?: boolean;
-  excluded?: string[]; preferredId?: string;
+  excluded?: string[]; preferredId?: string; liveCast?: boolean;
 } = {}) {
   const candidates = models.filter(m => {
     if (m.modality !== 'video' || m.available === false || constraints.excluded?.includes(m.id)) return false;
+    if (editedPortraitRisk(m, !!constraints.liveCast, constraints.direct)) return false;
     if (constraints.direct && !supportsDirectVideo(m)) return false;
     if (constraints.requireFrames && !adaptationModels([m]).videoModel.length) return false;
     if (constraints.requireAudio && !m.supportsAudioOutput) return false;
@@ -89,7 +116,7 @@ export function preferDirectScene(
   shots: Pick<AdaptedShotSpec, 'characterIds' | 'lines'>[], video?: ModelDescriptor, hasImageModel = true,
 ): boolean {
   if (!shots.some(s => s.lines !== undefined) || !supportsDirectVideo(video)) return false;
-  if (!hasImageModel || !video?.supportedModes?.includes('image-to-video')) return true;
+  if (!hasImageModel || !video?.supportedModes?.some(mode => canonicalizeVideoMode(mode) === 'image-to-video')) return true;
   const seen = new Set<string>();
   for (const shot of shots) {
     if (shot.characterIds.some(id => seen.has(id))) return false;

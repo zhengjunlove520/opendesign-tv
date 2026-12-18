@@ -10,7 +10,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { Link, useNavigate } from 'react-router';
-import { isZipArchiveFile } from '@shared/asset-drop';
+import { isZipArchiveFile, PROJECT_IMPORT_ACCEPT } from '@shared/asset-drop';
 import { useProjectActions } from '../chrome/ProjectActions';
 import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
@@ -151,7 +151,7 @@ export function ProjectsView() {
           <input
             ref={fileRef}
             type="file"
-            accept=".zip,.opendesign-tv.zip,.opentv.zip,.odtv"
+            accept={PROJECT_IMPORT_ACCEPT}
             style={{ display: 'none' }}
             onChange={async (e) => {
               const f = e.target.files?.[0];

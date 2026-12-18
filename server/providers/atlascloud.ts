@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { currentGeneration } from '../generation-tracking.ts';
 import { appendTextPath } from './text-url.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getSpeechVoices } from '../../shared/model-capabilities.ts';
@@ -691,7 +692,6 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
   const url = appendTextPath(new URL(opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1/chat/completions');
   const model = resolveModelAlias(opts.model);
   const useStream = Boolean(opts.stream || opts.onDelta || opts.onReasoningDelta);
-
   const body: Record<string, unknown> = {
     model,
     messages: opts.messages,
@@ -709,7 +709,7 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
     body: JSON.stringify(body),
     signal: withTimeoutSignal(opts.signal, 120_000),
   });
-
+  currentGeneration()?.textResponse(response.status);
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
     throw new Error(`AtlasCloud chat failed (HTTP ${response.status}): ${errText.slice(0, 400)}`);

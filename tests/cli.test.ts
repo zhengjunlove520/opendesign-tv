@@ -1,19 +1,24 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import childProcess, { execFile, type SpawnOptions } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import { CLI_EXIT, getBoolFlag, getNumberFlag, getStringFlag, getStringListFlag, parseArgv } from '../cli/args.ts';
 import { CliClient } from '../cli/client.ts';
 import { PROJECT_BINDING_FILENAME, readProjectBinding } from '../cli/context.ts';
-import { isDirectCliEntry, runCli } from '../cli/index.ts';
-import { buildStudioUrl } from '../cli/open.ts';
+import { isDirectCliEntry, runCli, writeAll } from '../cli/index.ts';
+import { buildStudioUrl, discoverDesktopAppPath, spawnDesktopDetached } from '../cli/open.ts';
 import { checkClientUpdate, compareSemver, getDesktopDownloadUrl, parseUpdateManifestYaml } from '../cli/update-check.ts';
 import { createServer } from '../server/index.ts';
+import { selectQuickVoice } from '../server/projects/account-models.ts';
+import type { ModelDescriptor } from '../shared/types.ts';
 import { eventBus } from '../server/events.ts';
 import {
   buildManagedCliPosixShim,
@@ -26,6 +31,18 @@ import { writeRuntimeState } from '../server/mcp/runtime-state.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 
 const execFileAsync = promisify(execFile);
+const cliEntry = path.resolve(import.meta.dirname, '../cli/index.ts');
+
+function cliProcess(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}) {
+  return execFileAsync(process.execPath, ['--experimental-strip-types', cliEntry, ...args], {
+    cwd, maxBuffer: 8 * 1024 * 1024, timeout: 30_000,
+    env: {
+      HOME: cwd, USERPROFILE: cwd,
+      AMR_HOME: path.join(cwd, 'amr'), OPENTV_VELA_BIN: path.join(cwd, 'no-vela'),
+      OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', ...env,
+    },
+  });
+}
 
 const TINY_PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
@@ -33,6 +50,117 @@ const TINY_PNG_BYTES = Buffer.from(
 );
 
 describe('OpenDesign TV CLI (opentv)', () => {
+  it('OPEND-7549: prefers the model default, respects custom BYOK IDs and never replaces a prior voice', () => {
+    const model: ModelDescriptor = {
+      id: 'custom-tts', providerId: 'byok', providerKind: 'openai-compatible',
+      modality: 'audio', name: 'Speech', displayName: 'Speech', costTier: 'standard',
+      categories: ['TEXT-TO-SPEECH'], capabilities: { voices: ['first', 'preferred'], defaultVoice: 'preferred' },
+    };
+    assert.equal(selectQuickVoice(model, {}), 'preferred');
+    assert.equal(selectQuickVoice(model, { voiceId: 'first' }), 'first');
+    assert.throws(() => selectQuickVoice(model, { voiceId: 'other' }), /other.*first.*preferred/);
+    assert.equal(selectQuickVoice(model, { voiceSource: 'unconfirmed' }), undefined);
+    const custom = { ...model, capabilities: {} };
+    assert.equal(selectQuickVoice(custom, { voiceId: 'custom-id' }), 'custom-id');
+    assert.equal(selectQuickVoice(custom, {}), undefined);
+  });
+
+  for (const command of ['model', 'template']) {
+    it(`OPEND-7538: pipes the full ${command} list JSON through the CLI process`, async t => {
+      const cwd = await mkdtemp(path.join(os.tmpdir(), 'opentv-pipe-'));
+      t.after(() => rm(cwd, { recursive: true, force: true }));
+      const templatesPath = path.join(cwd, 'templates.json');
+      const configPath = path.join(cwd, 'config.json');
+      const prompt = '大画布🎬'.repeat(100_000);
+      if (command === 'template') {
+        await writeFile(templatesPath, JSON.stringify([{ id: 'large', nodes: [{ data: { prompt } }], edges: [] }]));
+      } else {
+        const catalog = createHttpServer((_req, res) => {
+          res.end(JSON.stringify({ data: [{ model: 'large-image', type: 'image', displayName: prompt }] }));
+        });
+        await new Promise<void>(resolve => catalog.listen(0, '127.0.0.1', resolve));
+        t.after(() => new Promise<void>(resolve => catalog.close(() => resolve())));
+        const addr = catalog.address();
+        assert.ok(addr && typeof addr === 'object');
+        await writeFile(configPath, JSON.stringify({ providers: [
+          { id: 'atlascloud', kind: 'atlascloud', enabled: true, baseUrl: `http://127.0.0.1:${addr.port}` },
+          { id: 'opendesign-account', kind: 'opendesign-account', enabled: false },
+        ] }));
+      }
+      const args = command === 'model' ? ['model', 'list', '--modality', 'image'] : ['template', 'list'];
+      const { stdout } = await cliProcess(cwd, [...args, '--local'], {
+        OPENTV_TEMPLATES_PATH: templatesPath, OPENTV_CONFIG_PATH: configPath,
+      });
+      t.diagnostic(`${command} list stdout: ${Buffer.byteLength(stdout)} bytes`);
+      const { ok, data } = JSON.parse(stdout);
+      assert.equal(ok, true);
+      assert.ok(Buffer.byteLength(stdout) > 200 * 1024);
+      if (command === 'template') {
+        assert.equal(data.templates[0].nodes[0].data.prompt, prompt);
+        assert.equal(data.templates.length, data.totalCount);
+      } else {
+        assert.equal(data.models.find((model: ModelDescriptor) => model.id === 'large-image')?.displayName, prompt);
+      }
+      assert.ok(stdout.endsWith('\n'));
+    });
+  }
+
+  it('OPEND-7538: waits for backpressure and tolerates only broken pipes', async () => {
+    const stream = new Writable({ highWaterMark: 1, write(_chunk, _encoding, done) { setImmediate(done); } });
+    let drained = false;
+    stream.once('drain', () => { drained = true; });
+    await writeAll(stream, 'large');
+    assert.equal(drained, true);
+    for (const code of ['EPIPE', 'ENOSPC']) {
+      const broken = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, done) { done(Object.assign(new Error(code), { code })); },
+      });
+      if (code === 'EPIPE') await writeAll(broken, 'early close');
+      else await assert.rejects(writeAll(broken, 'no space'), { code });
+    }
+  });
+
+  it('prefers the current install and discovers historical macOS and Linux locations', async () => {
+    const current = BRAND.internal.macBundleBaseName + '.app';
+    const find = (platform: NodeJS.Platform, paths: string[]) =>
+      discoverDesktopAppPath({ platform, env: {}, exists: candidate => paths.includes(candidate) });
+    for (const bundle of BRAND.legacy.macBundleNames) {
+      const previous = path.join('/Applications', bundle);
+      const user = path.join(os.homedir(), 'Applications', current);
+      assert.equal(await find('darwin', [previous]), previous);
+      if (bundle !== current) assert.equal(await find('darwin', [previous, user]), user);
+    }
+    for (const name of BRAND.legacy.displayNames) {
+      const previous = path.join('/opt', name, 'opentv');
+      const preferred = path.join('/opt', BRAND.displayName, 'opentv');
+      assert.equal(await find('linux', [previous]), previous);
+      assert.equal(await find('linux', [previous, preferred]), preferred);
+    }
+  });
+
+  it('launches the desktop GUI without inheriting the CLI shim Node mode', (t) => {
+    const parent = t.mock.property(process, 'env');
+    parent.env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', OPENTV_LAUNCH_MARKER: 'keep' };
+    const calls: Array<{ command: string; env?: NodeJS.ProcessEnv }> = [];
+    const mock = t.mock.method(childProcess, 'spawn', (command: string, _args: string[], options: SpawnOptions) => {
+      calls.push({ command, env: options.env });
+      return { on() {}, unref() {} };
+    });
+    syncBuiltinESMExports();
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+
+    assert.ok(spawnDesktopDetached('OpenTV.exe', [], 'win32'));
+    assert.ok(spawnDesktopDetached('opentv', [], 'linux'));
+    assert.ok(spawnDesktopDetached('OpenTV.app', [], 'darwin'));
+    assert.deepEqual(calls.map(call => call.command), ['OpenTV.exe', 'opentv', 'open']);
+    for (const { env } of calls) {
+      assert.equal(env?.OPENTV_LAUNCH_MARKER, 'keep');
+      assert.equal(env?.ELECTRON_RUN_AS_NODE, undefined);
+    }
+    assert.equal(process.env.ELECTRON_RUN_AS_NODE, '1');
+  });
+
   it('parses flags, short aliases, repeatable refs, inline --json payload, and rejects invalid short flags', () => {
     const parsed = parseArgv([
       'video',
@@ -259,11 +387,11 @@ describe('OpenDesign TV CLI (opentv)', () => {
 
     let apiBaseUrl = '';
     let videoSeq = 0;
+    const audioRequests: Array<{ model: string; voice?: string; parameters: { text?: string } }> = [];
     const mockOdServer = createHttpServer(async (req, res) => {
       const urlPath = req.url ?? '';
-      for await (const _chunk of req) {
-        // drain
-      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
       if (urlPath === '/api/v1/media/models?include_audio=true&expand=schema') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
@@ -305,6 +433,8 @@ describe('OpenDesign TV CLI (opentv)', () => {
                 capabilities: {},
                 input_schema: { required: ['voice'], properties: { voice: { enum: ['bp1', 'bp2'] } } },
               },
+              { model: 'test-music', kind: 'audio_music', enabled: true },
+              { model: 'test-sound-effects', kind: 'audio_sound_effects', enabled: true },
             ],
           }),
         );
@@ -360,7 +490,14 @@ describe('OpenDesign TV CLI (opentv)', () => {
         res.end(Buffer.from('fake-mp4-video-bytes'));
         return;
       }
-      if (urlPath === '/api/v1/media/audio/speech') {
+      if (['speech', 'music', 'sound-effects'].some(name => urlPath === '/api/v1/media/audio/' + name)) {
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        audioRequests.push(body);
+        if (urlPath.endsWith('/speech') ? !['bp1', 'bp2'].includes(body.voice) : 'voice' in body) {
+          res.writeHead(400);
+          res.end('invalid voice');
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ task_id: 'aud-1' }));
         return;
@@ -499,14 +636,49 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.equal(existsSync(outMp4), true);
 
     // 5. One-liner `opentv audio` reuses Quick Studio and outputs MP3
-    const outMp3 = path.join(workDir, 'vo.mp3');
+    const outMp3 = path.join(workDir, 'explicit.mp3');
     const audRes = await runCli(
-      ['audio', 'The rain has stopped, but the story begins.', '--kind', 'voiceover', '--voice', 'bp1', '--out', outMp3],
+      ['audio', 'The rain has stopped, but the story begins.', '--kind', 'voiceover', '--voice', 'bp2', '--out', outMp3],
       { cwd: workDir, env: process.env },
     );
     assert.equal(audRes.exitCode, CLI_EXIT.OK, audRes.stdout + audRes.stderr);
     assert.equal((audRes.payload?.data as { projectId: string }).projectId, imgData.projectId);
     assert.equal(existsSync(outMp3), true);
+    assert.equal(audioRequests[0].voice, 'bp2');
+
+    await t.test('OPEND-7549: the documented CLI voiceover selects a catalog voice and copies the asset', async () => {
+      const line = '山门初启，少年踏雾而来。';
+      const { stdout } = await cliProcess(workDir, ['audio', line, '--kind', 'voiceover', '--out', './vo.mp3'],
+        { OPENTV_SERVER_URL: url });
+      const { data } = JSON.parse(stdout);
+      assert.equal(data.projectId, imgData.projectId);
+      assert.equal(audioRequests.at(-1)?.model, 'byteplus-tts-2');
+      assert.equal(audioRequests.at(-1)?.voice, 'bp1');
+      assert.equal(audioRequests.at(-1)?.parameters.text, line);
+      assert.equal(await readFile(path.join(workDir, 'vo.mp3'), 'utf8'), 'ID3fake-mp3-audio');
+      const saved = await runCli(['node', 'get', data.nodeId, '--project', data.projectId, '--canvas', data.canvasId], { cwd: workDir });
+      assert.equal(JSON.parse(saved.stdout).data.node.data.takeHistory.at(-1).voiceId, 'bp1');
+      assert.equal(audioRequests.length, 2);
+    });
+
+    await t.test('OPEND-7549: rejects an invalid explicit voice before dispatch and lists choices', async () => {
+      const count = audioRequests.length;
+      const invalid = await runCli(['audio', 'Bad voice', '--voice-id', 'wrong'], { cwd: workDir });
+      assert.equal(invalid.exitCode, CLI_EXIT.ERROR);
+      assert.match(JSON.parse(invalid.stdout).error.message, /wrong.*bp1.*bp2/);
+      const blank = await runCli(['audio', 'Empty voice', '--voice', '  '], { cwd: workDir });
+      assert.equal(blank.exitCode, CLI_EXIT.USAGE);
+      assert.equal(audioRequests.length, count);
+    });
+
+    for (const [track, model] of [['sfx', 'test-sound-effects'], ['bgm', 'test-music']]) {
+      await t.test(`OPEND-7549: ${track} does not send a voice`, async () => {
+        const res = await runCli(['audio', 'Rain', '--kind', track], { cwd: workDir });
+        assert.equal(res.exitCode, CLI_EXIT.OK, res.stdout);
+        assert.equal(audioRequests.at(-1)?.model, model);
+        assert.equal(audioRequests.at(-1)?.voice, undefined);
+      });
+    }
 
     // 5b. Live-HTTP `opentv run --all --dry-run` validates expectedRevision cleanly over HTTP
     const httpDryRun = await runCli(
@@ -607,7 +779,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       CODEX_HOME: path.join(fakeHome, '.codex'),
     };
 
-    const fakeDesktopApp = path.join(tmpRoot, 'OpenDesign TV.app');
+    const fakeDesktopApp = path.join(tmpRoot, BRAND.internal.macBundleBaseName + '.app');
     await mkdir(fakeDesktopApp, { recursive: true });
 
     // Pre-create a dangling symlink in localBin to verify safe replacement (no EEXIST crash)
@@ -777,9 +949,9 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.ok(compareSemver('0.2.0', '0.1.1') > 0);
     assert.ok(compareSemver('0.1.1', '0.1.1-beta.1') > 0);
     assert.equal(compareSemver('v0.1.1', '0.1.1'), 0);
-    assert.ok(getDesktopDownloadUrl('darwin', 'arm64').endsWith('OpenDesign-TV-mac-arm64.dmg'));
-    assert.ok(getDesktopDownloadUrl('darwin', 'x64').endsWith('OpenDesign-TV-mac-x64.dmg'));
-    assert.ok(getDesktopDownloadUrl('win32', 'x64').endsWith('OpenDesign-TV-win-x64-setup.exe'));
+    assert.ok(getDesktopDownloadUrl('darwin', 'arm64').endsWith(BRAND.artifactPrefix + '-mac-arm64.dmg'));
+    assert.ok(getDesktopDownloadUrl('darwin', 'x64').endsWith(BRAND.artifactPrefix + '-mac-x64.dmg'));
+    assert.ok(getDesktopDownloadUrl('win32', 'x64').endsWith(BRAND.artifactPrefix + '-win-x64-setup.exe'));
     assert.deepEqual(parseUpdateManifestYaml("version: 0.2.0\nreleaseDate: '2026-12-20T00:00:00Z'\n"), {
       version: '0.2.0',
       releaseDate: '2026-12-20T00:00:00Z',

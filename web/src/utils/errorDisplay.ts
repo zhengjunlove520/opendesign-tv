@@ -1,6 +1,22 @@
+import { DISPLAY_NAMES } from '../../../shared/brand.ts';
+import { contentPolicyCategory } from '../../../shared/content-policy.ts';
+import { outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
 
+// Defer the brand pattern so mounted builds can drop this module from the store entry.
+function archivePattern() {
+  const archiveNames = DISPLAY_NAMES.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll(' ', '\\s+'));
+  return new RegExp('invalid\\s+(?:' + archiveNames.join('|') + ')\\s+archive', 'i');
+}
+let invalidArchive: RegExp | undefined;
+
 export type UserErrorLocale = Locale;
+
+type TemplateMediaMessage = (raw: string, locale: UserErrorLocale) => string | undefined;
+let templateMediaMessage: TemplateMediaMessage | undefined;
+export function registerTemplateMediaMessage(fn: TemplateMediaMessage) {
+  templateMediaMessage = fn;
+}
 
 export type UserErrorCode =
   | 'insufficient_balance'
@@ -125,9 +141,6 @@ const ZH_EXACT_FALLBACKS: Array<[RegExp, string]> = [
   [/^failed\s+to\s+save\s+settings$/i, '保存设置失败，请稍后重试'],
   [/^failed\s+to\s+add\s+provider$/i, '添加模型供应商失败，请稍后重试'],
   [/^failed\s+to\s+save\s+custom\s+agent$/i, '保存自定义 Agent 失败，请稍后重试'],
-  [/^failed\s+to\s+(instantiate|open)\s+template$/i, '打开模板失败，请稍后重试'],
-  [/^failed\s+to\s+save\s+template$/i, '保存模板失败，请稍后重试'],
-  [/^failed\s+to\s+delete\s+template$/i, '删除模板失败，请稍后重试'],
   [/^failed\s+to\s+link\s+folder$/i, '关联本地文件夹失败，请检查路径权限后重试'],
   [/^failed\s+to\s+cancel\s+job$/i, '停止任务失败，请稍后重试'],
   [/^failed\s+to\s+switch\s+take$/i, '切换生成结果失败，请稍后重试'],
@@ -140,6 +153,16 @@ const ZH_EXACT_FALLBACKS: Array<[RegExp, string]> = [
   [/^invalid\s+take\s+index$/i, '所选版本不存在，请刷新后重试'],
   [/^test\s+error$|^failed$/i, '连接测试失败，请检查配置后重试'],
 ];
+
+// Content moderation rejections, including input-image privacy checks
+// (e.g. `input_policy`, `InputImageSensitiveContentDetected.PrivacyInformation`).
+function displayPolicy(raw: string) {
+  return /^内容未通过审核|^提示词或参考图触发了安全审核/.test(raw) ? 'content_policy' : contentPolicyCategory(raw);
+}
+
+export function isContentSafetyError(raw: string): boolean {
+  return displayPolicy(raw) !== undefined;
+}
 
 export function formatUserError(
   input: unknown,
@@ -346,10 +369,12 @@ export function formatUserError(
   }
 
   // 14. Content Safety / Moderation
-  if (/content[_\s]*policy|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw)) {
+  const policy = displayPolicy(raw);
+  if (policy === 'output_policy_rejected') return outputPolicyNotice[locale];
+  if (policy) {
     return isZh
-      ? '提示词或参考图触发了安全审核，请调整描述后重试'
-      : 'Your prompt or reference image triggered content safety checks. Adjust it and try again.';
+      ? '内容未通过审核，请修改提示词或更换参考图。'
+      : 'Content review failed. Edit the prompt or replace the reference image.';
   }
 
   // 15. Connector / Vela / OpenDesign Upload & Download
@@ -415,15 +440,10 @@ export function formatUserError(
   }
 
   // 19. Archive / Upload / Project / Canvas / Template / 3D / WebGL
-  if (/archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|invalid\s+(?:opentv|opendesign\s+tv)\s+archive|missing\s+zip\s+file/i.test(raw)) {
+  if ((invalidArchive ??= archivePattern()).test(raw) || /archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|missing\s+zip\s+file/i.test(raw)) {
     return isZh
       ? '项目压缩包格式无效或超出大小限制，请重新导出后再导入'
       : 'Project archive is invalid or too large. Export it again and retry.';
-  }
-  if (/uploaded\s+file\s+(exceeds|cannot\s+be\s+empty)|missing\s+file\s+in\s+multipart|missing\s+dataBase64/i.test(raw)) {
-    return isZh
-      ? '上传文件无效或超出大小限制（最大 50 MB），请检查后重试'
-      : 'Uploaded file is empty or exceeds the 50 MB limit.';
   }
   if (/cannot\s+delete\s+the\s+only\s+remaining\s+canvas/i.test(raw)) {
     return isZh
@@ -439,20 +459,10 @@ export function formatUserError(
   if (/canvas\s+not\s+found/i.test(raw)) {
     return isZh ? '未找到该画布，请刷新项目后重试' : 'Canvas not found. Refresh the project and try again.';
   }
-  if (/cannot\s+delete\s+built-in\s+workflow\s+template/i.test(raw)) {
-    return isZh ? '内置模板不支持删除' : 'Built-in templates cannot be deleted.';
-  }
-  if (/template\s+not\s+found/i.test(raw)) {
-    return isZh ? '未找到该模板，请刷新后重试' : 'Template not found. Refresh and try again.';
-  }
-  if (/template\s+name\s+is\s+required/i.test(raw)) {
-    return isZh ? '请输入模板名称' : 'Template name is required.';
-  }
+  const templateMessage = templateMediaMessage?.(raw, locale);
+  if (templateMessage) return templateMessage;
   if (/linkFolder\s+requires|path\s+is\s+not\s+a\s+directory|rootDir\s+is\s+required/i.test(raw)) {
     return isZh ? '请选择有效的本地文件夹路径' : 'Choose a valid local folder path.';
-  }
-  if (/source\s+asset\s+not\s+found/i.test(raw)) {
-    return isZh ? '未找到源素材文件，请确认素材未被删除' : 'Source asset not found.';
   }
   if (/sculta|glbRelativePath\s+is\s+required|3d\s+model\s+not\s+found/i.test(raw)) {
     return isZh ? '3D 模型生成或加载失败，请检查参数后重试' : '3D model generation or loading failed. Please try again.';
@@ -469,6 +479,15 @@ export function formatUserError(
     return isZh
       ? '网络连接异常，请检查网络或代理设置后重试'
       : 'Network connection failed. Check your network or proxy settings and try again.';
+  }
+
+  // 20b. Upstream HTTP 400 invalid_request / parameter mismatch
+  if (
+    /code=invalid_request|"error"\s*:\s*"invalid_request"|check\s+the\s+request\s+parameters/i.test(raw)
+  ) {
+    return isZh
+      ? '生成模式或参数与当前模型不兼容，请检查所选模式、输入素材或切换模型后重试'
+      : 'The selected mode or parameters are incompatible with this model. Check mode, inputs, or switch models and try again.';
   }
 
   // 21. Generic English fallbacks when locale is zh-CN

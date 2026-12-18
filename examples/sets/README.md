@@ -1,8 +1,8 @@
 # On set · 布景与声音练习
 
-These five models are built from [OpenDesign TV’s Sculta presets](../../server/media/sculta.ts). The previews come from Sculta 0.4.7 with an isometric camera. Click an image to open the GLB, or use its preset ID to rebuild the scene.
+These five models are built from [OpenTV’s Sculta presets](../../server/media/sculta.ts). The previews come from Sculta 0.4.7 with an isometric camera. Click an image to open the GLB, or use its preset ID to rebuild the scene.
 
-下面五个模型均来自 [OpenDesign TV 的 Sculta 预设](../../server/media/sculta.ts)，预览图由 Sculta 0.4.7 等距机位渲染。点击图片可下载 GLB，也可以按预设 ID 在项目里重新生成。
+下面五个模型均来自 [OpenTV 的 Sculta 预设](../../server/media/sculta.ts)，预览图由 Sculta 0.4.7 等距机位渲染。点击图片可下载 GLB，也可以按预设 ID 在项目里重新生成。
 
 | GLB | Preset | Camera exercise / 机位练习 |
 | --- | --- | --- |
@@ -45,11 +45,11 @@ Try the same edit with the ferry. [Oceanwavescrushing.ogg by Luftrum](https://co
 ![A truck approaches a remote radio dish / 货车驶近山顶天线](../../docs/assets/readme/stills/signal.webp)
 
 1. **Draw the reveal.** Follow [Blender Studio’s storyboard guide](https://studio.blender.org/tools/artist-guide/pre-production/storyboard). Sketch a wheel, a bend in the road and a wide shot of the dish. Hide the destination until the last panel.
-2. **Build the road.** Use [Kenney’s Racing Kit](https://kenney.nl/assets/racing-kit) for a vehicle and track. Frame the scene in Blender and export a GLB or render a still for OpenDesign TV. Study [Charge](https://studio.blender.org/projects/charge/) for the change of scale between a character and a large set.
+2. **Build the road.** Use [Kenney’s Racing Kit](https://kenney.nl/assets/racing-kit) for a vehicle and track. Frame the scene in Blender and export a GLB or render a still for OpenTV. Study [Charge](https://studio.blender.org/projects/charge/) for the change of scale between a character and a large set.
 3. **Check the light.** Try the [Ouchy Pier](https://polyhaven.com/a/ouchy_pier) and [Small Harbor 01](https://polyhaven.com/a/small_harbor_01) environments in Blender. Keep the lens fixed. Compare the highlight on the vehicle. Try [Rusty Metal 02](https://polyhaven.com/a/rusty_metal_02) on the antenna base.
 
 1. **画出悬念。** 参考 [Blender Studio 分镜指南](https://studio.blender.org/tools/artist-guide/pre-production/storyboard)，依次画出轮胎、弯道和天线远景。只在最后一格揭开目的地。
-2. **搭出道路。** 用 [Kenney 赛车套件](https://kenney.nl/assets/racing-kit)布置车辆和赛道。在 Blender 里取景，导出 GLB 或静帧供 OpenDesign TV 使用。看一遍短片 [Charge](https://studio.blender.org/projects/charge/)，留意人物与大型场景之间的景别变化。
+2. **搭出道路。** 用 [Kenney 赛车套件](https://kenney.nl/assets/racing-kit)布置车辆和赛道。在 Blender 里取景，导出 GLB 或静帧供 OpenTV 使用。看一遍短片 [Charge](https://studio.blender.org/projects/charge/)，留意人物与大型场景之间的景别变化。
 3. **对照光线。** 在 Blender 里固定镜头，切换 [Ouchy Pier](https://polyhaven.com/a/ouchy_pier) 和 [Small Harbor 01](https://polyhaven.com/a/small_harbor_01) 两种环境光，对比车身高光。天线基座可以试用 [Rusty Metal 02](https://polyhaven.com/a/rusty_metal_02) 材质。
 
 The two concept images are [generated studies](../../docs/assets/readme/stills/). External assets are linked separately. Kenney marks the Racing Kit as CC0, and [Poly Haven’s asset license](https://polyhaven.com/license) covers its downloadable assets. Check the source pages for terms before redistributing other material.

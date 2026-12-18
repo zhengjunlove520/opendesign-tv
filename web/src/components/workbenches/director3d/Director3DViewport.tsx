@@ -1,4 +1,5 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { disposeObject3D, viewportFrames } from '@/utils/viewport3d';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -171,28 +172,6 @@ function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
 
-function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
-      mesh.geometry.dispose();
-    }
-    const materials = Array.isArray(mesh.material)
-      ? mesh.material
-      : mesh.material
-        ? [mesh.material]
-        : [];
-    for (const mat of materials) {
-      for (const value of Object.values(mat)) {
-        if (value && typeof value === 'object' && 'isTexture' in value) {
-          (value as THREE.Texture).dispose();
-        }
-      }
-      mat.dispose();
-    }
-  });
-}
-
 function normalizeLoadedModel(root: THREE.Group, targetMaxSpan = 1.8): THREE.Group {
   root.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(root);
@@ -320,6 +299,7 @@ export const Director3DViewport = React.forwardRef<
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
       renderer: THREE.WebGLRenderer;
+      invalidate: () => void;
       renderGate: (aspect: DirectorAspectRatio) => { width: number; height: number };
       orbit: OrbitControls;
       transform: TransformControls;
@@ -495,7 +475,9 @@ export const Director3DViewport = React.forwardRef<
         }
       };
 
+      const frames = viewportFrames(renderer.domElement, animate);
       const engine = {
+        invalidate: frames.invalidate,
         renderGate,
         scene,
         camera,
@@ -568,7 +550,7 @@ export const Director3DViewport = React.forwardRef<
             }
             orbit.update();
             if (recordingRef.current) renderViewport();
-            else renderer.render(scene, camera);
+            engine.invalidate();
             return Promise.resolve();
           }
 
@@ -582,6 +564,7 @@ export const Director3DViewport = React.forwardRef<
             engine.animStartTime = performance.now();
             engine.animDurationMs = Math.max(120, durationMs);
             engine.animResolve = resolve;
+            engine.invalidate();
           });
         },
         rebuildGrid(preset: DirectorLightingPreset, visible: boolean) {
@@ -598,6 +581,7 @@ export const Director3DViewport = React.forwardRef<
           engine.grid = grid;
         },
         syncTransformAttachment() {
+          engine.invalidate();
           const sel = selectedEntityRef.current;
           if (viewModeRef.current === 'camera' || !sel) {
             transform.detach();
@@ -767,14 +751,13 @@ export const Director3DViewport = React.forwardRef<
         setViewportSize({ width: w, height: h });
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
+        // setSize clears the buffer after rAF. Repaint before this frame is presented.
         renderer.setSize(w, h, false);
-        renderViewport();
+        if (!document.hidden) renderViewport();
       });
       resizeObserver.observe(container);
 
-      let rafId = 0;
-      const animate = () => {
-        rafId = requestAnimationFrame(animate);
+      function animate() {
         if (
           engine.animTargetPos &&
           engine.animTargetLook &&
@@ -818,11 +801,15 @@ export const Director3DViewport = React.forwardRef<
           }
         }
         renderViewport();
-      };
-      rafId = requestAnimationFrame(animate);
+        if (engine.animTargetPos || recordingRef.current) frames.invalidate();
+      }
+      orbit.addEventListener('change', frames.invalidate);
+      transform.addEventListener('change', frames.invalidate);
 
       return () => {
-        cancelAnimationFrame(rafId);
+        frames.dispose();
+        orbit.removeEventListener('change', frames.invalidate);
+        transform.removeEventListener('change', frames.invalidate);
         engine.cancelAnim();
         resizeObserver.disconnect();
         renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
@@ -841,6 +828,7 @@ export const Director3DViewport = React.forwardRef<
         disposeObject3D(actorsGroup);
         disposeObject3D(camerasGroup);
         renderer.dispose();
+        renderer.forceContextLoss();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);
         }
@@ -873,6 +861,7 @@ export const Director3DViewport = React.forwardRef<
 
       engine.renderer.toneMappingExposure = cfg.exposure;
       engine.rebuildGrid(lightingPreset, showGrid);
+      engine.invalidate();
     }, [lightingPreset, keyLightAngle, ambientIntensity, showGrid]);
 
     // Load 360° equirectangular backdrop image
@@ -886,6 +875,7 @@ export const Director3DViewport = React.forwardRef<
           engine.backdropTexture = null;
         }
         engine.scene.background = new THREE.Color(LIGHTING_CONFIGS[lightingPreset].background);
+        engine.invalidate();
         return;
       }
 
@@ -905,6 +895,7 @@ export const Director3DViewport = React.forwardRef<
           tex.colorSpace = THREE.SRGBColorSpace;
           engine.backdropTexture = tex;
           engine.scene.background = tex;
+          engine.invalidate();
         },
         undefined,
         () => {
@@ -927,6 +918,7 @@ export const Director3DViewport = React.forwardRef<
         disposeObject3D(child);
       }
 
+      engine.invalidate();
       if (!scultaUrl) {
         callbacksRef.current.onLoadStats?.({ meshes: 0, triangles: 0 });
         return;
@@ -965,6 +957,7 @@ export const Director3DViewport = React.forwardRef<
             root.position.set(-center.x, -box.min.y, -center.z);
           }
           engine.scultaGroup.add(root);
+          engine.invalidate();
           callbacksRef.current.onLoadStats?.({ meshes, triangles });
         },
         undefined,
@@ -1084,7 +1077,7 @@ export const Director3DViewport = React.forwardRef<
                 objLoader.load(
                   assetUrl,
                   (loaded) => {
-                    if (!engine.propObjects.has(prop.id)) {
+                    if (engineRef.current !== engine || engine.propObjects.get(prop.id)?.obj !== holder) {
                       disposeObject3D(loaded);
                       return;
                     }
@@ -1093,6 +1086,7 @@ export const Director3DViewport = React.forwardRef<
                       c.userData = { entityKind: 'prop', entityId: prop.id };
                     });
                     holder.add(loaded);
+                    engine.invalidate();
                   },
                   undefined,
                   () => {},
@@ -1102,7 +1096,7 @@ export const Director3DViewport = React.forwardRef<
                 gltfLoader.load(
                   assetUrl,
                   (gltf) => {
-                    if (!engine.propObjects.has(prop.id)) {
+                    if (engineRef.current !== engine || engine.propObjects.get(prop.id)?.obj !== holder) {
                       disposeObject3D(gltf.scene);
                       return;
                     }
@@ -1111,6 +1105,7 @@ export const Director3DViewport = React.forwardRef<
                       c.userData = { entityKind: 'prop', entityId: prop.id };
                     });
                     holder.add(loaded);
+                    engine.invalidate();
                   },
                   undefined,
                   () => {},
@@ -1274,7 +1269,7 @@ export const Director3DViewport = React.forwardRef<
           }
           engine.camerasGroup.visible = prevCamGroupVisible;
           engine.transform.getHelper().visible = prevTcVisible;
-          engine.renderer.render(engine.scene, engine.camera);
+          engine.invalidate();
           return blob;
         },
         async recordCameraMove(from, to, aspectRatio, durationMs = 2800) {
@@ -1352,7 +1347,7 @@ export const Director3DViewport = React.forwardRef<
             await engine.setPose(from, false);
             recorder.start(100);
             await new Promise<void>((r) => window.setTimeout(r, 120));
-            await engine.setPose(to, true, durationMs);
+            if (engineRef.current === engine) await engine.setPose(to, true, durationMs);
             await new Promise<void>((r) => window.setTimeout(r, 180));
             if (recorder.state !== 'inactive') recorder.stop();
             const blob = await stopped;

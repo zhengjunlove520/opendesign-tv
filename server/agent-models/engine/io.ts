@@ -108,10 +108,10 @@ export async function restrictWindows(file: string, run: Run = runCommand, direc
 const platformAcl = process.platform === 'win32' ? restrictWindows : undefined;
 
 export async function atomicWrite(file: string, data: Buffer | string, beforeRename?: () => Promise<void>,
-  isPrivate: boolean | 'required' = false, restrict = platformAcl) {
+  isPrivate: boolean | 'required' = false, restrict = platformAcl, tempId: string = randomUUID()) {
   assertLocked();
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + '.tmp-' + randomUUID();
+  const temp = file + '.tmp-' + tempId;
   const handle = await open(temp, 'wx', 0o600);
   try {
     try {

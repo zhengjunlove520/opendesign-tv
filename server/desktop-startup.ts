@@ -1,3 +1,6 @@
+import type { AppEvent, WorkflowJob } from '../shared/types.ts';
+import type { RemakeJob } from '../shared/remake-types.ts';
+import { eventBus, type WorkflowOutcome } from './events.ts';
 import { flushCompileCache } from 'node:module';
 import type { ProjectStore } from './projects/store.ts';
 import type { ProjectWatcher } from './projects/watcher.ts';
@@ -28,9 +31,52 @@ export function startupMaintenance(store: ProjectStore, watcher: ProjectWatcher 
   };
 }
 
-export function announceDesktopReady(url: string, shutdown: () => void) {
+// Only activity metadata crosses the child IPC channel. Never forward the
+// event payload, which can contain project content or provider errors.
+export function desktopActivity(event: AppEvent, outcome?: WorkflowOutcome) {
+  if (event.type !== 'job:progress') return;
+  const job = event.payload?.job as WorkflowJob | undefined;
+  const remake = event.payload?.remakeJob as RemakeJob | undefined;
+  // One user action can upload or copy several attachments and compact
+  // context before generation starts. These are not independent tasks.
+  if (job?.kind === 'asset-upload' || job?.kind === 'asset-copy' || job?.kind === 'agent-compact') return;
+  // The synchronous stitch endpoint emits no terminal event on failure.
+  // HttpJobs reports its full lifetime separately, including cancellation.
+  if (job?.workflowJobId || (job?.kind === 'stitch' && job.seq === undefined)) return;
+  const task = job ?? remake;
+  if (!task) return;
+  const progress = remake ? 100 * remake.completedUnits / Math.max(1, remake.totalUnits) : job?.progress ?? 0;
+  // HTTP completion means a result is readable, even when some nodes failed.
+  // Keep the counts private and never turn cancellation or a paused job into a failure.
+  if (job?.kind === 'workflow' && (job.status === 'completed' || job.status === 'error') && outcome?.failedNodes) {
+    return {
+      type: 'opentv:activity', id: job.id, status: 'error', progress,
+      ...(outcome.succeededNodes > 0 && { failedNodes: outcome.failedNodes }),
+    };
+  }
+  if (job?.kind === 'workflow' && job.status === 'completed' && outcome?.cancelledNodes && !outcome.succeededNodes) {
+    return { type: 'opentv:activity', id: job.id, status: 'cancelled', progress };
+  }
+  return { type: 'opentv:activity', id: task.id, status: task.status, progress };
+}
+
+export function announceDesktopReady(url: string, shutdown: () => void, apiToken?: string) {
   if (!process.send) return;
   if (!process.connected) return shutdown();
-  process.send({ type: 'opentv:ready', url }, error => { if (error) shutdown(); });
+  eventBus.onJobProgress = (event, outcome) => {
+    const activity = desktopActivity(event, outcome);
+    if (!activity || !process.connected) return;
+    try {
+      process.send?.(activity, error => { if (error) eventBus.onJobProgress = undefined; });
+    } catch {
+      eventBus.onJobProgress = undefined;
+    }
+  };
+  process.send({ type: 'opentv:ready', url, apiToken }, error => { if (error) shutdown(); });
   setImmediate(() => flushCompileCache());
+}
+
+export function announceEmbeddedReady(env: NodeJS.ProcessEnv, origin: string) {
+  env.OPENTV_SERVER_URL = origin;
+  if (process.connected) process.send?.({ origin });
 }

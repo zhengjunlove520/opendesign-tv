@@ -1,5 +1,8 @@
+import { BRAND } from '../shared/brand.ts';
 import path from 'node:path';
 import { DEFAULT_MCP_URL } from '../shared/ports.ts';
+import { readRuntimeState } from '../server/mcp/runtime-state.ts';
+import { liveRuntimeSession } from '../server/mcp/session.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from '../server/mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
@@ -30,8 +33,8 @@ function printHelp(): void {
       '  --host <name>          Target Agent host (default: codex)',
       '  --transport <mode>     stdio (default, stable managed launcher) or http',
       `  --endpoint <url>       HTTP MCP URL when --transport http (default: ${DEFAULT_MCP_URL})`,
-      '  --home <dir>           OpenDesign TV managed launcher/state directory (default: ~/.opentv)',
-      '  --projects-dir <dir>   OpenDesign TV projects root directory (default: ~/OpenTVProjects)',
+      `  --home <dir>           ${BRAND.displayName} managed launcher/state directory (default: ~/.opentv)`,
+      `  --projects-dir <dir>   ${BRAND.displayName} projects root directory (default: ~/OpenTVProjects)`,
       '  --utm-source <name>    Optional installation utm_source (A-Za-z0-9_.-, 1-64 chars)',
       '  --utm-medium <name>    Optional installation utm_medium',
       '  --utm-campaign <name>  Optional installation utm_campaign',
@@ -40,12 +43,12 @@ function printHelp(): void {
       '  --ref <name>           Optional installation referral tag',
       '  --config-file <path>   Override target host config file path',
       '  --skills-dir <dir>     Override Skills install directory',
-      '  --no-skills            Skip copying OpenDesign TV built-in SKILL.md files',
+      `  --no-skills            Skip copying ${BRAND.displayName} built-in SKILL.md files`,
       '  --use-cli              Deprecated. Host configuration always uses transactional writes.',
       '  --no-check             Skip post-setup real MCP handshake probe',
       '  --dry-run              Preview planned changes without writing files',
       '  --force                Overwrite an existing non-owned `opentv` MCP entry',
-      '  --uninstall            Cleanly remove OpenDesign TV MCP entry (and unshared skills) for --host',
+      `  --uninstall            Cleanly remove ${BRAND.displayName} MCP entry (and unshared skills) for --host`,
       '  --sync                 Refresh managed launcher, runtime paths, and skills for all installed hosts',
       '  --auto                 Auto-detect installed local Agents and safely connect MCP + skills',
       '  -h, --help             Show this help message',
@@ -225,11 +228,12 @@ async function main(): Promise<void> {
     return;
   }
 
+  const session = await liveRuntimeSession(await readRuntimeState(opts.home ? path.join(opts.home, 'runtime.json') : undefined));
   if (opts.auto) {
     const bootstrap = await bootstrapDetectedMcpHosts({
       home: opts.home,
       projectsDir: opts.projectsDir,
-      endpoint: opts.endpoint,
+      session, endpoint: opts.endpoint ?? session?.endpoint,
       installSkills: opts.installSkills,
       dryRun: opts.dryRun,
     });
@@ -242,6 +246,7 @@ async function main(): Promise<void> {
 
   if (opts.sync) {
     const sync = await syncInstalledMcpHosts({
+      session,
       home: opts.home,
       projectsDir: opts.projectsDir,
     });
@@ -264,7 +269,7 @@ async function main(): Promise<void> {
   const setup = await setupMcpHost({
     host: opts.host,
     transport: opts.transport,
-    endpoint: opts.endpoint,
+    session, endpoint: opts.endpoint ?? session?.endpoint,
     home: opts.home,
     projectsDir: opts.projectsDir,
     configFile: opts.configFile,
@@ -300,7 +305,7 @@ async function main(): Promise<void> {
   if (opts.check && !opts.dryRun) {
     check =
       setup.transport === 'http'
-        ? await checkHttpMcpEndpoint(setup.endpoint)
+        ? await checkHttpMcpEndpoint(setup.endpoint, { session })
         : await checkStdioMcpTransport(setup.transportConfig as any);
   }
 

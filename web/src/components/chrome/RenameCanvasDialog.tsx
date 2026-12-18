@@ -1,3 +1,4 @@
+import { ConfirmDialogStyles } from '../common/ConfirmDialogStyles';
 import { use, useEffect, useRef, useState, type RefObject } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
@@ -64,6 +65,7 @@ export function RenameCanvasDialog({ projectId, id, isZh, onClose, returnFocus }
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !saving) onClose(); }}>
       <Dialog.Portal container={use(PortalContainer)}>
+        <ConfirmDialogStyles />
         <Dialog.Backdrop className="otv-modal-backdrop otv-confirm-backdrop" />
         <Dialog.Viewport className="otv-confirm-viewport">
           <Dialog.Popup

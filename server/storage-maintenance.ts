@@ -48,16 +48,19 @@ export const managedNames = {
 
 // Mark each participant before checking for conflicts. Simultaneous operations
 // can both back off, but cannot both pass. PID checks tolerate a crashed owner.
-export async function reserveH3(mode: 'use' | 'clean', home = os.homedir()) {
+export async function reserveH3(mode: 'use' | 'clean' | 'openskydive' | 'logs', home = os.homedir()) {
+  // Keep the existing exclusive marker for older H3 processes. Log cleanup
+  // can ignore OpenSkydive leases because MLX never writes H3 logs.
+  const kind = mode === 'logs' ? 'clean' : mode;
   const root = path.join(home, '.opentv', 'h3-activity');
   await mkdir(root, { recursive: true, mode: 0o700 });
   if (!(await lstat(root)).isDirectory()) throw new Error('Unsafe H3 lease directory');
-  const marker = path.join(root, `${mode}-${process.pid}-${randomUUID()}`);
+  const marker = path.join(root, `${kind}-${process.pid}-${randomUUID()}`);
   await writeFile(marker, '', { flag: 'wx', mode: 0o600 });
   const release = () => unlink(marker).catch(() => undefined);
   try {
     for (const name of await readdir(root)) {
-      const owner = /^(use|clean)-(\d+)-[a-f0-9-]{36}$/.exec(name);
+      const owner = /^(use|clean|openskydive)-(\d+)-[a-f0-9-]{36}$/.exec(name);
       const file = path.join(root, name);
       if (!owner || file === marker) continue;
       try {
@@ -71,7 +74,8 @@ export async function reserveH3(mode: 'use' | 'clean', home = os.homedir()) {
           continue;
         }
       }
-      if (mode === 'use' && owner[1] === 'use') continue;
+      if (kind !== 'clean' && owner[1] !== 'clean') continue;
+      if (mode === 'logs' && owner[1] === 'openskydive') continue;
       throw new Error('Local H3 is busy');
     }
     return release;

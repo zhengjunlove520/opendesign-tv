@@ -11,13 +11,15 @@ $uninstaller = Join-Path $Root 'Uninstall OpenTV.exe'
 $appId = 'io.opentv.desktop'
 $schemes = 'opendesign-tv', 'opentv-update'
 $key = 'Software\3d1622a2-7a0f-5bac-b20c-f582dcad5040'
-$names = '^(OpenTV|OpenDesign TV)( \(\d+\))?$'
+$brand = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../shared/brand.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$displayNames = $brand.legacy.displayNames
 if ($env:OPENTV_API_ENV -eq 'test' -or $env:OPENTV_UPDATE_CHANNEL -eq 'test') {
   $appId = 'io.opentv.desktop.candidate'
   $schemes = 'opendesign-tv-candidate', 'opentv-update-candidate'
   $key = 'Software\2ab22c32-2d01-5c91-b44c-95da1bdf6c17'
-  $names = '^(OpenTV|OpenDesign TV|OpenDesign TV Candidate)( \(\d+\))?$'
+  $displayNames += $brand.legacy.candidateDisplayNames
 }
+$names = '^(' + (($displayNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')( \(\d+\))?$'
 function Get-Installs {
   foreach ($hive in 'HKCU:', 'HKLM:') {
     $parent = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall"

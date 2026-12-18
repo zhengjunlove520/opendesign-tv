@@ -108,3 +108,24 @@ export function exportPlan(nodes: CanvasNode[]) {
 export function fileStem(name: string) {
   return name.trim().replace(/\.mp4$/i, '').replace(/[\\/:*?"<>|]/g, '-').replace(/[. ]+$/, '');
 }
+
+// Input is newest first. Number only duplicate source names, oldest to newest.
+export function sourceVideoVersions<T extends { name: string }>(videos: T[]) {
+  const counts = new Map<string, number>();
+  for (const { name } of videos) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const reserved = new Set([...counts.keys()].map(name => name.toLowerCase()));
+  for (const [name, count] of counts) if (count === 1) counts.delete(name);
+  return videos.map(asset => {
+    const { name } = asset;
+    const version = counts.get(name);
+    if (!version) return { asset, download: name };
+    counts.set(name, version - 1);
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const extension = dot > 0 ? name.slice(dot) : '';
+    let download = `${stem}-v${version}${extension}`;
+    for (let i = 2; reserved.has(download.toLowerCase()); i++) download = `${stem}-v${version} (${i})${extension}`;
+    reserved.add(download.toLowerCase());
+    return { asset, version, download };
+  });
+}

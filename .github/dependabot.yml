@@ -1,14 +1,28 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directories: ["/", "/desktop"]
+    directories: ["/", "/desktop", "/packages/opentv", "/integrations/dsh"]
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 0
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 5
+    groups:
+      electron-stack:
+        patterns: ["electron", "electron-*", "@electron/*"]
+      frontend:
+        patterns: ["react", "react-*", "vite", "@vitejs/*", "rolldown", "zustand"]
+        update-types: ["minor", "patch"]
+      dev-tooling:
+        dependency-type: development
+        update-types: ["minor", "patch"]
+      production:
+        dependency-type: production
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: monthly
+      interval: weekly
     open-pull-requests-limit: 1
     groups:
       actions:

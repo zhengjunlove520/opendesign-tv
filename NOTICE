@@ -1,4 +1,4 @@
-OpenDesign TV (formerly OpenTV)
+OpenTV
 Copyright 2026 OpenTV Contributors (OpenDesign)
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
@@ -7,7 +7,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Upstream & Ecosystem Attributions
 ================================================================================
 
-OpenDesign TV includes brand badges, local-agent wall artwork, and architectural
+OpenTV includes brand badges, local-agent wall artwork, and architectural
 patterns adapted from OpenDesign / OpenGame (Apache-2.0):
   - https://github.com/nexu-io/open-design
   - https://github.com/nexu-io/opengame
@@ -20,7 +20,7 @@ adapts the verifier and store from OpenMotion (Apache-2.0):
 Third-Party Dependencies Summary
 ================================================================================
 
-OpenDesign TV uses dependencies declared in package.json and desktop/package.json.
+OpenTV uses dependencies declared in package.json and desktop/package.json.
 Separately licensed programs retain their own terms.
 
 1. Direct Dependencies (Permissive Licenses):
@@ -53,7 +53,7 @@ Separately licensed programs retain their own terms.
 3. Proprietary account connector (desktop packages):
    - @powerformer/vela-cli 0.1.14 (UNLICENSED), provided by OpenDesign.
      The desktop package includes its platform-specific native vela executable
-     for optional OpenDesign Cloud sign-in. The Apache-2.0 license for OpenDesign TV
+     for optional OpenDesign Cloud sign-in. The Apache-2.0 license for OpenTV
      does not grant rights to this executable. Local BYOK needs no sign-in.
 
 4. Standalone media programs (desktop packages):

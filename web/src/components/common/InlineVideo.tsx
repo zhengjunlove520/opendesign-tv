@@ -4,7 +4,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import RiPlayFill from 'open-design-ui/icons/play-fill';
 import { MediaThumbnail } from './MediaThumbnail';
 
-export function useInlineVideo(src: string) {
+export function useInlineVideo(src: string, reviewing = false) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [active, setActive] = useState('');
   const mounted = !!src && active === src;
@@ -23,6 +23,8 @@ export function useInlineVideo(src: string) {
     const idle = () => {
       cancel();
       if (video.paused) timer = window.setTimeout(() => {
+        // Keep a selected cut readable during a long pause. Deselection restarts idle cleanup.
+        if (reviewing && video.textTracks[0]?.activeCues?.length) return;
         if (video.paused) {
           resume.current = video.ended ? 0 : video.currentTime;
           setActive('');
@@ -44,7 +46,7 @@ export function useInlineVideo(src: string) {
         video.load();
       }
     };
-  }, [mounted, src]);
+  }, [mounted, src, reviewing]);
 
   function ensurePlayer() {
     if (!videoRef.current) {
@@ -82,7 +84,7 @@ export function InlineVideo({ src, label, className, muted, loop }: Props) {
   );
   return (
     <>
-      <MediaThumbnail src={src} kind="video" className={className} onClick={togglePlay} />
+      <MediaThumbnail src={src} kind="video" hasPlayButton className={className} onClick={togglePlay} />
       <IconButton aria-label={label} icon={<RiPlayFill size={18} />} onClick={togglePlay}
         style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }} />
     </>

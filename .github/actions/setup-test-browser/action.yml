@@ -27,7 +27,7 @@ runs:
       if: env.CHROME_PATH == ''
       shell: bash
       run: |
-        npx --yes playwright@1.66.0 install chromium --no-shell
+        npx --yes --ignore-scripts playwright@1.66.0 install chromium --no-shell
         chrome=$(find ~/.cache/ms-playwright -name chrome -type f -print -quit)
         "$chrome" --version
         echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"

@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { randomUUID } from 'node:crypto';
 
 export interface ParsedDshToolCall {
@@ -790,7 +791,7 @@ export function buildDshHeadlessArgs(opts: BuildDshHeadlessArgsOptions): string[
 
   const prompt = opts.prompt.trim();
   const taskText =
-    directives.length > 0 ? `[OpenDesign TV Context: ${directives.join(' | ')}]\n${prompt}` : prompt;
+    directives.length > 0 ? `[${BRAND.displayName} Context: ${directives.join(' | ')}]\n${prompt}` : prompt;
 
   args.push(taskText);
   return args;

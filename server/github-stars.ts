@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 /**
  * Server-side relay for the OpenTV GitHub repository star count shown in the header.
  *
@@ -5,7 +6,7 @@
  * or carrier NAT get 403 and fall back to a stale snapshot. The server reads GitHub at most once per
  * refresh window for every visitor, so the header stays live. GITHUB_TOKEN, when set, raises the server's own limit.
  */
-export const OPENTV_STARS_REPOSITORY = 'nexu-io/opendesign-tv';
+export const OPENTV_STARS_REPOSITORY = BRAND.repositorySlug;
 const STARS_API = `https://api.github.com/repos/${OPENTV_STARS_REPOSITORY}`;
 const REFRESH_MS = 5 * 60 * 1000;
 /** Default cooldown after a failure; rate limits extend it to GitHub's own reset time. */

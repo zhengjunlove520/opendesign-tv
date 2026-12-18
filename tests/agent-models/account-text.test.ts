@@ -1,3 +1,4 @@
+import { pickAndSaveAccountModel } from './account-picker.ts';
 import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import { ApiError, pollJob } from '../../web/src/api/job-poll.ts';
 import { OPENTV_MCP_TOOL_MAP } from '../../server/mcp/tools.ts';
@@ -143,7 +144,7 @@ async function fixture(t: TestContext) {
     clearOpenDesignCaches();
     server.close();
     server.closeAllConnections();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 3 });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -850,8 +851,7 @@ test('a live BYOK choice stays selected when login adds an account default', asy
   const option = '.otv-picker-popover [data-picker-model="opendesign:one"]';
   await page.waitForSelector(option);
   assert.ok(await page.$(selected), 'the refreshed default must not change the billing provider');
-  await page.click(option);
-  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:one"]');
+  await pickAndSaveAccountModel(page, option, 'opendesign:one');
 });
 
 test('signing out releases the implicit cloud default and sends with the available BYOK model', async t => {
@@ -1517,15 +1517,15 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  let studio: Awaited<ReturnType<typeof createStudio>>;
+  t.after(async () => { await studio?.close(); });
   const { state, home, signIn, providers, store, project, canvas } = await fixture(t);
   state.models = Array.from({ length: 16 }, (_, i) => i ? { id: 'other-' + i } : firstModel);
   state.media = [magi];
   await signIn();
-  const studio = await createStudio({
-    projectsDir: store.projectsRoot, configPath: providers.configPath,
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath, templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
   });
-  t.after(async () => { await studio.close(); });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 960 });

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import puppeteer, { type Browser, type BrowserContext, type LaunchOptions, type 
 // node:test runs each file in a fresh process. Keep the browser's home and
 // profile alive across fixture teardown, including after an unexpected disconnect.
 const baseEnv = { ...process.env };
+export const browserTestConfig = { executablePath: baseEnv.CHROME_PATH, screenshots: baseEnv.OPENTV_SCREENSHOTS, path: baseEnv.PATH };
 const homes = new Set<string>();
 const artifacts = process.env.OPENTV_TEST_ARTIFACTS;
 const captureAll = process.env.OPENTV_TEST_SCREENSHOTS === '1';
@@ -79,6 +81,18 @@ function observe(page: Page, errors: string[]) {
     if (!response.ok()) record(`${response.status()} ${response.url().split(/[?#]/)[0]}`);
   });
   page.on('requestfailed', request => record(`${request.failure()?.errorText} ${request.url().split(/[?#]/)[0]}`));
+}
+
+export function resolveChromeBinary(): string | null {
+  const candidates = [
+    baseEnv.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((v): v is string => Boolean(v));
+  return candidates.find((p) => existsSync(p)) ?? null;
 }
 
 export type TestBrowser = Awaited<ReturnType<typeof launchBrowser>>;

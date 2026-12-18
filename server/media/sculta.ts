@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { buildExternalAgentEnv } from '../agents/environment.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
@@ -729,7 +730,7 @@ export async function renderScultaGlbView(
     const rawErr = (execResult.stderr || execResult.stdout).trim();
     if (/filesystem import disabled in sandboxed mode/i.test(rawErr)) {
       throw new Error(
-        `Rendering external GLB files without a paired .sculta script requires the native Rust \`sculta\` binary (\`cargo install sculta-cli\`). You can also open this GLB in OpenDesign TV's 3D Viewport and capture any camera angle directly.`,
+        `Rendering external GLB files without a paired .sculta script requires the native Rust \`sculta\` binary (\`cargo install sculta-cli\`). You can also open this GLB in ${BRAND.displayName}'s 3D Viewport and capture any camera angle directly.`,
       );
     }
     throw new Error(

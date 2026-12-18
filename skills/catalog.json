@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "namespace": "opentv-skills",
-  "catalogVersion": "67fbfbed85570696",
-  "generatedAt": "2026-12-15T14:15:00.000Z",
+  "catalogVersion": "3a1c2e4d181e43fd",
+  "generatedAt": "2026-12-17T13:23:55.182Z",
   "hostedBaseUrl": "https://releases.open-design.ai/open-tv/skills",
   "categories": [
     {
@@ -66,8 +66,8 @@
       "executionBoundary": "full-pipeline-confirm",
       "triggersGenerationCost": true,
       "estimatedCostHint": "~$0.18–$0.35 / 集 (1/10价模型)",
-      "titleZh": "OpenDesign TV 无限画布总导演",
-      "titleEn": "OpenDesign TV Infinite-Canvas Director",
+      "titleZh": "OpenTV 无限画布总导演",
+      "titleEn": "OpenTV Infinite-Canvas Director",
       "summaryZh": "从自然语言规划、提取实体、批量搭建画布 DAG，经用户确认后再执行生成与 FFmpeg 合成。",
       "summaryEn": "Turn natural language ideas into wired canvas DAGs, pause for approval, then run generation and FFmpeg stitch.",
       "applicableScenariosZh": [
@@ -77,7 +77,7 @@
       ],
       "applicableScenariosEn": [
         "Build full multi-shot AI video, short drama, or motion comic DAGs from scratch",
-        "Drive local OpenDesign TV projects from Codex, Claude Code, or Antigravity via MCP tools",
+        "Drive local OpenTV projects from Codex, Claude Code, or Antigravity via MCP tools",
         "Run A/B video model branches with non-destructive take history"
       ],
       "requiredInputsZh": [
@@ -96,8 +96,8 @@
         "Phase A ($0): StoryEntity records, wired canvas DAG, and itemized USD budget",
         "Phase B (after confirmation): Keyframes, video clips, audio tracks, and stitched final.mp4 + .srt"
       ],
-      "starterPromptZh": "请按 OpenDesign TV 总导演工作流先帮我拆解创意并搭建完整画布节点（先建节点与费用预估，等我确认后再运行生成）：",
-      "starterPromptEn": "Use the OpenDesign TV Director playbook to extract entities, wire the full canvas DAG, and show the cost estimate for approval before running generation:",
+      "starterPromptZh": "请按 OpenTV 总导演工作流先帮我拆解创意并搭建完整画布节点（先建节点与费用预估，等我确认后再运行生成）：",
+      "starterPromptEn": "Use the OpenTV Director playbook to extract entities, wire the full canvas DAG, and show the cost estimate for approval before running generation:",
       "mcpTools": [
         "opentv_doctor",
         "opentv_create_project",
@@ -130,7 +130,7 @@
         "全流程"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -138,10 +138,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 11530,
-          "sha256": "c50bad56611976f0fd7f53f12b53c71a2d7ec9f53e82cd684dd028de98828c98",
+          "bytes": 11890,
+          "sha256": "4ddc2b42e014946353bec53348313c96a0ac388de6652bac5859c4a5113a651a",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/c50bad56611976f0fd7f53f12b53c71a2d7ec9f53e82cd684dd028de98828c98"
+          "objectKey": "objects/4ddc2b42e014946353bec53348313c96a0ac388de6652bac5859c4a5113a651a"
         },
         {
           "path": "assets/cover.webp",
@@ -163,17 +163,17 @@
       "executionBoundary": "full-pipeline-confirm",
       "triggersGenerationCost": true,
       "estimatedCostHint": "~$0.02–$0.35 / 次",
-      "titleZh": "OpenDesign TV CLI 命令行驱动",
-      "titleEn": "OpenDesign TV CLI Driver",
+      "titleZh": "OpenTV CLI 命令行驱动",
+      "titleEn": "OpenTV CLI Driver",
       "summaryZh": "通过 opentv CLI 在 Codex / Claude Code / DSH / WorkBuddy 中一行直出生图生视频，或搭建完整无限画布并一键打开 Studio。",
-      "summaryEn": "Drive OpenDesign TV via the `opentv` CLI from Codex, Claude Code, DSH, or WorkBuddy for one-liner generation, full canvas DAGs, and instant Studio opening.",
+      "summaryEn": "Drive OpenTV via the `opentv` CLI from Codex, Claude Code, DSH, or WorkBuddy for one-liner generation, full canvas DAGs, and instant Studio opening.",
       "applicableScenariosZh": [
         "在 Codex / Claude Code / DeepSeek Harness / WorkBuddy 中免配 MCP 直接驱动画布",
         "一行命令直出生图、生视频、配音，并自动落进可编辑画布",
         "批量搭建短剧/漫剧 DAG、费用预检、运行合成并一键打开客户端画布"
       ],
       "applicableScenariosEn": [
-        "Drive OpenDesign TV directly from Codex, Claude Code, DSH, or WorkBuddy without MCP config",
+        "Drive OpenTV directly from Codex, Claude Code, DSH, or WorkBuddy without MCP config",
         "Run one-liner image, video, and audio generation that auto-lands on an editable canvas",
         "Build multi-shot DAGs, preview run costs, stitch final video, and focus Studio with `opentv open`"
       ],
@@ -187,14 +187,14 @@
       ],
       "expectedDeliverablesZh": [
         "一行直出：本地图/视频/音频文件路径 + 可编辑画布链接",
-        "完整工作流：连线画布 DAG、质检结果、成片 MP4 并唤起 OpenDesign TV 客户端画布"
+        "完整工作流：连线画布 DAG、质检结果、成片 MP4 并唤起 OpenTV 客户端画布"
       ],
       "expectedDeliverablesEn": [
         "One-liner mode: local output image/video/audio path plus editable canvas URL",
         "Workflow mode: wired canvas DAG, verified final MP4, and opened Studio canvas"
       ],
-      "starterPromptZh": "请使用 opentv CLI 帮我先检查状态，然后直接生成或搭建 OpenDesign TV 画布并打开预览：",
-      "starterPromptEn": "Use the `opentv` CLI to check readiness, generate or build the OpenDesign TV canvas, and open Studio:",
+      "starterPromptZh": "请使用 opentv CLI 帮我先检查状态，然后直接生成或搭建 OpenTV 画布并打开预览：",
+      "starterPromptEn": "Use the `opentv` CLI to check readiness, generate or build the OpenTV canvas, and open Studio:",
       "mcpTools": [
         "opentv_doctor",
         "opentv_account_login",
@@ -228,7 +228,7 @@
         "无限画布"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -236,10 +236,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 8883,
-          "sha256": "c2535b1ed14358f4d09289dbac22b154668425eff42d81d7c2eb16f9b9562359",
+          "bytes": 8736,
+          "sha256": "3ce4eb0ca859bfb18bcaf5215c46a1921493fb100b4ccb2a9391ee544486157a",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/c2535b1ed14358f4d09289dbac22b154668425eff42d81d7c2eb16f9b9562359"
+          "objectKey": "objects/3ce4eb0ca859bfb18bcaf5215c46a1921493fb100b4ccb2a9391ee544486157a"
         },
         {
           "path": "assets/cover.webp",
@@ -318,7 +318,7 @@
         "对口型"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -326,10 +326,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 5862,
-          "sha256": "01e447910c533185dfea4325020b3826a989ac14314c1dbee90abc4d506d63a4",
+          "bytes": 7290,
+          "sha256": "a5eb960c214628818a659ce6e7dff14e3e023a526bfb0674201ee6f8a749d630",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/01e447910c533185dfea4325020b3826a989ac14314c1dbee90abc4d506d63a4"
+          "objectKey": "objects/a5eb960c214628818a659ce6e7dff14e3e023a526bfb0674201ee6f8a749d630"
         },
         {
           "path": "assets/cover.webp",
@@ -411,7 +411,7 @@
         "一致性锁定"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -419,10 +419,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 5383,
-          "sha256": "b0f1adce08c444ad4e85f7aced316320cc5f0ef60b21bb0ef5fc8ef6d0899465",
+          "bytes": 5362,
+          "sha256": "c73e7252bc0789e5f8bb34eb2eb2a207b9bd5f01a458c235459849c6bebe9da4",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/b0f1adce08c444ad4e85f7aced316320cc5f0ef60b21bb0ef5fc8ef6d0899465"
+          "objectKey": "objects/c73e7252bc0789e5f8bb34eb2eb2a207b9bd5f01a458c235459849c6bebe9da4"
         },
         {
           "path": "assets/cover.webp",
@@ -496,7 +496,7 @@
         "预演"
       ],
       "author": {
-        "name": "OpenDesign TV",
+        "name": "OpenTV",
         "official": true
       },
       "featured": true,
@@ -504,10 +504,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 7191,
-          "sha256": "9adf21f9325cf34070e0e75fa4409ec1e103fabc732e8e66b40169b9f82a670a",
+          "bytes": 7121,
+          "sha256": "a31ef57adc84bcad0b8d6786f7bebcaa3dd7c3df42ae4f17ddd2d956e76dbffc",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/9adf21f9325cf34070e0e75fa4409ec1e103fabc732e8e66b40169b9f82a670a"
+          "objectKey": "objects/a31ef57adc84bcad0b8d6786f7bebcaa3dd7c3df42ae4f17ddd2d956e76dbffc"
         },
         {
           "path": "assets/cover.webp",
@@ -555,7 +555,7 @@
       ],
       "expectedDeliverablesEn": [
         "Cinematography breakdown (scale, focal length, motivated light, camera trajectory)",
-        "Ready-to-paste Keyframe Image + Motion Video prompts with OpenDesign TV model pairing"
+        "Ready-to-paste Keyframe Image + Motion Video prompts with OpenTV model pairing"
       ],
       "starterPromptZh": "请作为电影镜头语言设计师，帮我把下面这场戏改写成可执行的关键帧与运镜提示词（纯规划，不执行生成）：",
       "starterPromptEn": "Act as a cinematic shot designer and turn this scene beat into concrete keyframe and camera-motion prompts (plan only, no generation):",
@@ -581,7 +581,7 @@
         "纯规划"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -589,10 +589,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 3328,
-          "sha256": "2957c9c7c99fef1c1aa92e25c99dd43d28b364bbcb88a29e2a977a9e1afeb7e0",
+          "bytes": 3300,
+          "sha256": "da90d02aaa103c31a184bdb0ec2d121773819d4ec28be657af985e784051af3f",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/2957c9c7c99fef1c1aa92e25c99dd43d28b364bbcb88a29e2a977a9e1afeb7e0"
+          "objectKey": "objects/da90d02aaa103c31a184bdb0ec2d121773819d4ec28be657af985e784051af3f"
         },
         {
           "path": "assets/cover.webp",
@@ -603,10 +603,10 @@
         },
         {
           "path": "references/camera-grammar.md",
-          "bytes": 1597,
-          "sha256": "5e3005e227c34acf1e341a26017f35c881da115c380132bae80e1d3c0b40b617",
+          "bytes": 1583,
+          "sha256": "136bbb6ea8aac55e65dac686a8be601522c897f6302b5d0183c5666a3c6082fa",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/5e3005e227c34acf1e341a26017f35c881da115c380132bae80e1d3c0b40b617"
+          "objectKey": "objects/136bbb6ea8aac55e65dac686a8be601522c897f6302b5d0183c5666a3c6082fa"
         }
       ],
       "coverImage": "assets/cover.webp"
@@ -674,7 +674,7 @@
         "导演筹备"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -682,10 +682,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 2718,
-          "sha256": "0e2464e65fef5bff1caab1a69772f88531f6b6b173a0a6f3988d1606761631b6",
+          "bytes": 2711,
+          "sha256": "d6b4ac78065a4a237d79765eef554a152c78c0cb52bc638e58387c785d9e7eae",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/0e2464e65fef5bff1caab1a69772f88531f6b6b173a0a6f3988d1606761631b6"
+          "objectKey": "objects/d6b4ac78065a4a237d79765eef554a152c78c0cb52bc638e58387c785d9e7eae"
         },
         {
           "path": "assets/cover.webp",
@@ -696,10 +696,10 @@
         },
         {
           "path": "references/storyboard-rubric.md",
-          "bytes": 999,
-          "sha256": "a86355f80dc4933ba5ff63d1fd3c0df131c2c4d562041299e909fde3e162572b",
+          "bytes": 992,
+          "sha256": "c6de49d77570ace669a9092811b1e7b5ca1052bc092857590846c0a2dd1420ba",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/a86355f80dc4933ba5ff63d1fd3c0df131c2c4d562041299e909fde3e162572b"
+          "objectKey": "objects/c6de49d77570ace669a9092811b1e7b5ca1052bc092857590846c0a2dd1420ba"
         }
       ],
       "coverImage": "assets/cover.webp"
@@ -768,7 +768,7 @@
         "定妆"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,
@@ -776,10 +776,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 2703,
-          "sha256": "ff50b7f81e750bf095f9d007d559d4ec1d6e8ea2761c38e62df32468bd6bf2b5",
+          "bytes": 2696,
+          "sha256": "3a6587e1268dbabaac2a497bcdcc0645efc6afb2d6e54efe35b119fa3e0eb767",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/ff50b7f81e750bf095f9d007d559d4ec1d6e8ea2761c38e62df32468bd6bf2b5"
+          "objectKey": "objects/3a6587e1268dbabaac2a497bcdcc0645efc6afb2d6e54efe35b119fa3e0eb767"
         },
         {
           "path": "assets/cover.webp",
@@ -855,7 +855,7 @@
         "音效"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,
@@ -863,10 +863,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 2568,
-          "sha256": "409e80194d86edc39e2eaca5182352c443570fcea129b9e8e25c58c772dace4c",
+          "bytes": 2554,
+          "sha256": "6a0792e3b36dc2ea0539e07fc16b013a8c03a275a79b4466d37f6506486a75a9",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/409e80194d86edc39e2eaca5182352c443570fcea129b9e8e25c58c772dace4c"
+          "objectKey": "objects/6a0792e3b36dc2ea0539e07fc16b013a8c03a275a79b4466d37f6506486a75a9"
         },
         {
           "path": "assets/cover.webp",
@@ -904,7 +904,7 @@
         "当前打开的项目画布（自动通过 MCP 读取，无需手动贴 JSON）"
       ],
       "requiredInputsEn": [
-        "Active OpenDesign TV project canvas (read automatically via MCP tools)"
+        "Active OpenTV project canvas (read automatically via MCP tools)"
       ],
       "expectedDeliverablesZh": [
         "分级巡检报告（阻断项 / 风险提示 / 节点就绪状态分离表）",
@@ -944,7 +944,7 @@
         "零消耗"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -952,10 +952,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 2805,
-          "sha256": "4be4074e918fb7d56644581021e21fb4fc3d7052e967e05641ec0e890a7d7eaa",
+          "bytes": 2791,
+          "sha256": "c9670a764918d5a253ab3b1030f0d2d6c9bed825176b7899220626df91b3a9b7",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/4be4074e918fb7d56644581021e21fb4fc3d7052e967e05641ec0e890a7d7eaa"
+          "objectKey": "objects/c9670a764918d5a253ab3b1030f0d2d6c9bed825176b7899220626df91b3a9b7"
         },
         {
           "path": "assets/cover.webp",
@@ -966,10 +966,10 @@
         },
         {
           "path": "references/canvas-audit-checklist.md",
-          "bytes": 1968,
-          "sha256": "d2e2176e4f65329a19a272b634b2a6cb134c2c8fede269ea73705bbda6ebf5b3",
+          "bytes": 1961,
+          "sha256": "6a30fc08801eedadf05e42ce48c25b5ad6e693d4de8501286de00b80d9ddb419",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/d2e2176e4f65329a19a272b634b2a6cb134c2c8fede269ea73705bbda6ebf5b3"
+          "objectKey": "objects/6a30fc08801eedadf05e42ce48c25b5ad6e693d4de8501286de00b80d9ddb419"
         }
       ],
       "coverImage": "assets/cover.webp"
@@ -1032,7 +1032,7 @@
         "零消耗"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,
@@ -1109,7 +1109,7 @@
         "完播率"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,
@@ -1196,7 +1196,7 @@
         "超分"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,
@@ -1286,7 +1286,7 @@
         "15秒"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": true,
@@ -1294,10 +1294,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 2411,
-          "sha256": "23422d20918555d8ecccadbed27088c1d1efeb15693d8754eb2d99507acaeac5",
+          "bytes": 2397,
+          "sha256": "11975eecee6b96c5e2f57f6a7b568e4b716d7554e129fd764cdad1d57f08682e",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/23422d20918555d8ecccadbed27088c1d1efeb15693d8754eb2d99507acaeac5"
+          "objectKey": "objects/11975eecee6b96c5e2f57f6a7b568e4b716d7554e129fd764cdad1d57f08682e"
         },
         {
           "path": "assets/cover.webp",
@@ -1373,7 +1373,7 @@
         "商业摄影"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,
@@ -1465,7 +1465,7 @@
         "独立游戏"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,
@@ -1473,10 +1473,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 2291,
-          "sha256": "1bf50287b02f1acbdcf7eb02a2e4b8a893237a699fe76d6d9b9bea519dc87754",
+          "bytes": 2284,
+          "sha256": "51189eec6bafc35b5049bc81d20c7167776f43d4c3199c4de1e04cc8deeeca34",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/1bf50287b02f1acbdcf7eb02a2e4b8a893237a699fe76d6d9b9bea519dc87754"
+          "objectKey": "objects/51189eec6bafc35b5049bc81d20c7167776f43d4c3199c4de1e04cc8deeeca34"
         },
         {
           "path": "assets/cover.webp",
@@ -1554,7 +1554,7 @@
         "歌词字幕"
       ],
       "author": {
-        "name": "OpenDesign TV Official",
+        "name": "OpenTV Official",
         "official": true
       },
       "featured": false,

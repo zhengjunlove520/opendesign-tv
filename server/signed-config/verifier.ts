@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { defaultRuntimeConfig, type RuntimeConfig } from '../../shared/runtime-config.ts';
 import { canonicalJsonBytes } from './canonical.ts';
 
+export const maxConfigBytes = 64 * 1024;
 export type Channel = 'stable' | 'test';
 const timestamp = z.iso.datetime({ offset: true });
 const version = z.string().max(64).regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
@@ -14,7 +15,7 @@ const keyId = z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/);
 const revocationList = z.strictObject({
   issuedAt: timestamp, revokedKeyIds: z.array(keyId).max(256), rootSignature: z.string(),
 });
-const envelope = z.strictObject({
+export const envelopeSchema = z.strictObject({
   formatVersion: z.literal(1),
   sequence: z.int().positive(),
   issuedAt: timestamp,
@@ -29,13 +30,19 @@ const envelope = z.strictObject({
 });
 
 // New clients share the same feed. Strip unknown fields only when projecting verified data.
-const payload = z.object({
+export const payloadSchema = z.object({
   product: z.literal('opentv'),
   channel: z.enum(['stable', 'test']),
   featureFlags: z.object({
     pricingPageEnabled: z.boolean().optional(),
     communityContentReady: z.boolean().optional(),
     hostedSkillsCatalogEnabled: z.boolean().optional(),
+  }).optional(),
+  killSwitches: z.object({
+    openSkydive: z.boolean().optional(),
+    localAgentsAutoDetect: z.boolean().optional(),
+    localH3Install: z.boolean().optional(),
+    autoUpdateDownload: z.boolean().optional(),
   }).optional(),
   notices: z.array(z.object({ en: message, zh: message.optional() })).max(3).optional(),
   minAppVersion: version.optional(),
@@ -71,7 +78,7 @@ export function verifyRevocations(raw: unknown, root: KeyObject, now: number): s
 
 export function verifySignedConfigEnvelope(raw: unknown, root: KeyObject, channel: Channel, now: number,
   revoked: Set<string>, minimumSequence: number) {
-  const parsed = envelope.parse(raw);
+  const parsed = envelopeSchema.parse(raw);
   const { certificate, signature, revocations: _revocations, ...body } = parsed;
   const { rootSignature, ...certBody } = certificate;
   const issued = Date.parse(body.issuedAt);
@@ -82,10 +89,11 @@ export function verifySignedConfigEnvelope(raw: unknown, root: KeyObject, channe
       !verifyEd25519Canonical(parseEd25519PublicKey(certificate.publicKeySpkiBase64), body, signature)) {
     throw new Error('Invalid signed config');
   }
-  const { channel: target, featureFlags, notices, minAppVersion, recommendedMinVersion } = payload.parse(body.payload);
+  const { channel: target, featureFlags, killSwitches, notices, minAppVersion, recommendedMinVersion } = payloadSchema.parse(body.payload);
   if (target !== channel) throw new Error('Wrong signed config channel');
   const config: RuntimeConfig = {
     featureFlags: { ...defaultRuntimeConfig.featureFlags, ...featureFlags },
+    ...(killSwitches && { killSwitches }),
     notices: notices ?? [],
     minAppVersion,
     recommendedMinVersion,

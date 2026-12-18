@@ -1,25 +1,20 @@
-name: Draft desktop release
+name: Publish desktop release
+run-name: Desktop release · ${{ github.ref_name }}
 
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
-      candidate_run_id:
-        description: Successful Desktop candidates run ID (enable include_mac_x64)
-        type: string
-        required: true
       tag:
-        description: Release tag matching the candidate version (e.g. v0.1.1)
+        description: Protected release tag (must also be the selected workflow ref)
         type: string
         required: true
-      prerelease:
-        description: Draft a prerelease for the test channel (requires update_channel=test)
-        type: boolean
-        default: false
-      notes_path:
-        description: Optional release notes file in the workflow revision
+      candidate_run_id:
+        description: Reuse a successful candidate for this exact tag (required for dry runs)
         type: string
       staging_percentage:
-        description: Initial rollout percentage (1-100, blank for full)
+        description: Initial rollout percentage (1-100). Blank starts stable releases at 10% (100 for full) and test builds at full.
         type: string
       mac_percentage:
         description: Initial macOS percentage (0-100, supply both OS fields instead of common percentage)
@@ -27,18 +22,13 @@ on:
       windows_percentage:
         description: Initial Windows percentage (0-100)
         type: string
-      publish_and_sync:
-        description: Publish the new draft, then run R2 and Feishu delivery (main only)
-        type: boolean
-        default: false
       dry_run:
-        description: Validate and preview without changing tags or releases
+        description: Preview assembly without dispatching, publishing or syncing
         type: boolean
         default: true
 
 permissions:
-  actions: read
-  contents: write
+  contents: read
 
 # Both spellings of a version must share the same check-and-create lock.
 concurrency:
@@ -46,17 +36,85 @@ concurrency:
   queue: max
 
 jobs:
+  candidate:
+    if: >-
+      github.repository_id == '1496612577' && github.ref_type == 'tag' &&
+      (github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted && !github.event.forced))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+    outputs:
+      id: ${{ steps.build.outputs.id }}
+      prerelease: ${{ steps.target.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            shared
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify protected release tag on main
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
+      - name: Build signed candidates and rehearse stable upgrades
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ steps.target.outputs.channel }}
+          EXISTING_ID: ${{ inputs.candidate_run_id }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          dispatch() {
+            local workflow=$1
+            shift
+            gh api -H 'X-GitHub-Api-Version: 2022-11-28' -F return_run_details=true \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/dispatches" \
+              -f ref="$GITHUB_REF_NAME" "$@" --jq .workflow_run_id
+          }
+          id=$EXISTING_ID
+          if [[ -z "$id" ]]; then
+            [[ "$DRY_RUN" == false ]] || { echo "::error::Dry run needs candidate_run_id"; exit 1; }
+            id=$(dispatch desktop-candidate.yml -f 'inputs[profile]=release' -f 'inputs[api_env]=prod' \
+              -f "inputs[update_channel]=$CHANNEL" -f 'inputs[mac_arm64_runner]=macos-15' \
+              -f 'inputs[include_mac_x64]=true' -f 'inputs[sign]=true' -f 'inputs[notarize]=true')
+            [[ "$id" =~ ^[1-9][0-9]*$ ]]
+            gh run watch "$id" --interval 30 --exit-status
+          fi
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          if [[ "$CHANNEL" == stable && "$DRY_RUN" == false ]]; then
+            upgrade=$(dispatch desktop-install-check.yml -f "inputs[candidate_run]=$id")
+            [[ "$upgrade" =~ ^[1-9][0-9]*$ ]]
+            gh run watch "$upgrade" --interval 30 --exit-status
+          fi
+
   release:
+    needs: candidate
+    permissions:
+      actions: read
+      contents: write
+    environment: ${{ !inputs.dry_run && 'desktop-production-release' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
       MAC_PERCENTAGE: ${{ inputs.mac_percentage }}
       WINDOWS_PERCENTAGE: ${{ inputs.windows_percentage }}
-      RELEASE_TAG: ${{ inputs.tag }}
-      NOTES_PATH: ${{ inputs.notes_path }}
-      PRERELEASE: ${{ inputs.prerelease }}
-      PUBLISH_AND_SYNC: ${{ inputs.publish_and_sync }}
+      RELEASE_TAG: ${{ github.ref_name }}
+      PRERELEASE: ${{ needs.candidate.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,67 +129,113 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          CANDIDATE_RUN_ID: ${{ needs.candidate.outputs.id }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
         run: node scripts/release/prepare-draft.ts
 
+      - name: Record stable upgrade evidence
+        if: "!inputs.dry_run && env.PRERELEASE == 'false'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-${{ steps.prepare.outputs.evidence }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/assets/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Read desktop brand at the verified candidate commit
+        id: brand
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { BRAND } from './shared/brand.ts';
+          const { GITHUB_REPOSITORY, CANDIDATE_SHA } = process.env;
+          if (!/^[0-9a-f]{40}$/.test(CANDIDATE_SHA)) throw new Error('Invalid candidate SHA');
+          const read = path => execFileSync('gh', ['api', `repos/${GITHUB_REPOSITORY}/contents/${path}?ref=${CANDIDATE_SHA}`,
+            '-H', 'Accept: application/vnd.github.raw+json'], { encoding: 'utf8' });
+          // Pre-brand candidates lack the file. Never treat API failures as missing metadata.
+          const hasBrand = JSON.parse(read('shared')).some(file => file.name === 'brand.json');
+          const name = hasBrand ? JSON.parse(read('shared/brand.json')).brand.displayName
+            : JSON.parse(read('desktop/package.json')).productName;
+          if (typeof name !== 'string' || !name.trim() || /[\r\n\0]/.test(name)) throw new Error('Invalid candidate display name');
+          console.log('brand_display_name=' + name);
+          console.log('sentry_release_prefix=' + BRAND.internal.sentryReleasePrefix);
+          NODE
+
       - name: Upload desktop sourcemaps to Sentry
-        if: github.ref == 'refs/heads/main' && !inputs.dry_run && !inputs.prerelease && vars.OPENTV_SENTRY_DSN != ''
+        if: github.ref_type == 'tag' && steps.prepare.outcome == 'success' && !inputs.dry_run && vars.OPENTV_SENTRY_DSN != ''
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_RELEASE_PREFIX: ${{ steps.brand.outputs.sentry_release_prefix }}
         run: |
           if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_ORG" || -z "$SENTRY_PROJECT" ]]; then
             echo "::warning::Desktop symbol upload is not configured"
             exit 0
           fi
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 --proto '=https' --output sentry-cli \
+            https://github.com/getsentry/sentry-cli/releases/download/2.58.6/sentry-cli-Linux-x86_64
+          echo '36b689311b399d9332950d84f4299aee682d2d290a770a77372b30a74f7e7add  sentry-cli' | sha256sum --check --strict
+          chmod 700 sentry-cli
           for dir in "$RUNNER_TEMP"/candidates/desktop-symbols-*; do
             test -f "$dir/main.mjs.map"
-            npx --yes @sentry/cli@2.58.6 sourcemaps upload --release "opendesign-tv-desktop@${RELEASE_TAG#v}" \
+            ./sentry-cli sourcemaps upload --release "${SENTRY_RELEASE_PREFIX}@${RELEASE_TAG#v}" \
               --ext js --ext mjs --ext cjs --ext map "$dir"
           done
 
-      - name: Upload all assets and optionally publish
-        if: inputs.dry_run == false
+      - name: Publish on the verified existing tag
+        if: "!inputs.dry_run"
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
+          BRAND_DISPLAY_NAME: ${{ steps.brand.outputs.brand_display_name }}
         run: |
-          # GitHub ignores --target for existing tags. Drafts may not have a tag ref yet.
+          # Reject alternate spellings and existing drafts, including partial uploads.
           version=${RELEASE_TAG#v}
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           for tag in "$version" "v$version"; do
             refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
             exists=$(jq -r --arg tag "refs/tags/$tag" 'any(.[]; .ref == $tag)' <<< "$refs")
-            if [[ "$exists" == true ]] || grep -Fxq "$tag" <<< "$releases"; then
+            if [[ "$tag" == "$version" && "$exists" == true ]] || grep -Fxq "$tag" <<< "$releases"; then
               echo "::error::Tag or release $tag already exists for version $version"
               exit 1
             fi
           done
           notes=()
-          if [[ -n "$NOTES_PATH" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
-          # With assets, gh creates a draft, uploads, then publishes by ID unless --draft is set.
-          draft=(--draft)
-          if [[ "$PUBLISH_AND_SYNC" == true ]]; then draft=(); fi
+          if [[ -s "$RUNNER_TEMP/notes.md" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { tagCommit } from './scripts/release/tag.ts';
+          const api = path => execFileSync('gh', ['api', 'repos/' + process.env.GITHUB_REPOSITORY + '/' + path], { encoding: 'utf8' });
+          if (tagCommit(process.env.RELEASE_TAG, api) !== process.env.CANDIDATE_SHA) throw new Error('Release tag moved');
+          JS
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/assets/* \
-            --repo "$GITHUB_REPOSITORY" "${draft[@]}" --target "$CANDIDATE_SHA" \
-            --title "OpenDesign TV $RELEASE_TAG" --latest=false --prerelease="$PRERELEASE" "${notes[@]}"
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$BRAND_DISPLAY_NAME $RELEASE_TAG" --latest=false --prerelease="$PRERELEASE" "${notes[@]}"
 
   # GITHUB_TOKEN publication does not trigger release.published.
   sync:
     needs: release
-    if: inputs.publish_and_sync && !inputs.dry_run
+    if: "!inputs.dry_run"
+    permissions:
+      actions: read
+      contents: write
     uses: ./.github/workflows/release-sync.yml
     with:
-      tag: ${{ inputs.tag }}
+      tag: ${{ github.ref_name }}
       dry_run: false
       notify: true
       staging_percentage: ${{ inputs.staging_percentage }}
       mac_percentage: ${{ inputs.mac_percentage }}
       windows_percentage: ${{ inputs.windows_percentage }}
       require_sync: true
+    # Pass only these secrets by name. The sync job declares desktop-production-release,
+    # whose secrets resolve through these names and take precedence over repository copies.
     secrets:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
       CLOUDFLARE_R2_RELEASES_AK: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
       CLOUDFLARE_R2_RELEASES_SK: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
       FEISHU_DESKTOP_NOTIFY_WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}

@@ -1,4 +1,4 @@
-export type LocalH3EngineKind = 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'cloud-fallback';
+export type LocalH3EngineKind = 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn' | 'cloud-fallback';
 
 export type LocalH3RecommendationCode =
   | 'nvidia_comfyui_running'
@@ -12,6 +12,9 @@ export type LocalH3RecommendationCode =
   | 'apple_h3c_ready'
   | 'apple_h3c_low_disk'
   | 'apple_h3c_recommended'
+  | 'vulkan_h3ncnn_ready'
+  | 'vulkan_h3ncnn_low_disk'
+  | 'vulkan_h3ncnn_recommended'
   | 'running_service_detected'
   | 'hardware_below_threshold';
 

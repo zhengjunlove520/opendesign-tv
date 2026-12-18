@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import JSZip from 'jszip';
 import { createServer } from './fixtures/server.ts';
+import { mediaFilename, projectMediaFile } from '../shared/media-download.ts';
 import { storedAsset } from '../server/projects/asset-paths.ts';
 import { buildAssetUrl, isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import type { AssetRef, CanvasNode } from '../shared/types.ts';
@@ -373,4 +374,20 @@ test('OPEND-7232: video recovery stays local and project responses omit private 
     assert.ok(!('videoOrders' in await store.getProject(imported.project.id)));
   }
   assert.deepEqual((await store.getProject(project.id)).videoOrders, [order]);
+});
+
+test('preview downloads preserve media extensions and restrict native saves to standalone project files', () => {
+  for (const name of ['portrait.png', 'photo.JPG', 'poster.webp', 'clip.mov', 'final.mp4']) {
+    const ext = name.split('.')[1].toLowerCase();
+    const file = 'assets/' + name;
+    const url = buildAssetUrl('project', file);
+    assert.deepEqual(projectMediaFile(url + '&retry=1#frame'), { extension: ext, standalone: true });
+    assert.deepEqual(projectMediaFile(buildAssetUrl('project', file, '/hosted')), { extension: ext, standalone: false });
+    assert.equal(mediaFilename(name, ext), name);
+    assert.equal(mediaFilename('Clip', ext), 'Clip.' + ext);
+    assert.equal(projectMediaFile(url.replace('/file?', '/thumb?')), undefined);
+    assert.equal(projectMediaFile('https://example.invalid' + url), undefined);
+  }
+  assert.equal(projectMediaFile(buildAssetUrl('project', 'notes.txt')), undefined);
+  assert.equal(projectMediaFile('/static/cover.jpg'), undefined);
 });

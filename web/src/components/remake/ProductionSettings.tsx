@@ -82,7 +82,7 @@ export function fitsScene(model: ModelDescriptor | undefined, durations: number[
   return supportsTimedTakes(model) && durations.every(d => available.includes(d));
 }
 
-export function ProductionSettings({ list, value, onChange, locked, sourceLocked, busy, stage, sceneDurations, onOpenDraft, excluded }: {
+export function ProductionSettings({ list, value, onChange, locked, sourceLocked, busy, stage, sceneDurations, onOpenDraft, excluded, liveCast }: {
   list: Catalog;
   value: AdaptProductionSettings;
   onChange: (next: AdaptProductionSettings) => void;
@@ -93,6 +93,7 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
   sceneDurations?: number[];
   onOpenDraft?: () => void;
   excluded?: string[];
+  liveCast?: boolean;
 }) {
   const portal = use(PortalContainer);
   const direct = Boolean(value.directVideo);
@@ -100,7 +101,7 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
   const video = list.videoModel.find(m => m.id === value.videoModel);
   const needsReplan = (m: ModelDescriptor) => !!sceneDurations && supportsTimedTakes(m) && !fitsScene(m, sceneDurations);
   const recommended = recommendProductionVideo(list.videoModel, {
-    durations: sceneDurations, direct, requireFrames: sourceLocked && !direct, requireAudio: locked && native,
+    durations: sceneDurations, direct, liveCast, requireFrames: !direct, requireAudio: native,
     preferredId: value.videoModelMode === 'auto' ? video?.id : undefined, excluded,
   });
   const isExcluded = (id: string) => Boolean(excluded?.includes(id));
@@ -111,14 +112,17 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
   const currentExcluded = Boolean(video && isExcluded(video.id));
   const currentIneligible = Boolean(video && isModelIneligible(video));
   const defaults = productionDefaults(list);
-  const showAuto = value.videoModelMode === 'auto' && video && !currentIneligible && recommended?.id === video.id;
+  const showAuto = value.videoModelMode === 'auto' && video && !currentIneligible;
+  // A paused auto plan may have a different recommendation. Leave both the
+  // new recommendation and the current model available for explicit selection.
+  const autoValue = recommended && recommended.id !== video?.id ? '' : AUTO;
   const field = (key: keyof Catalog, title: string) => (
     <div className="adp-setting-line">
       <span>{title}</span>
       <SelectDropdown size="sm" searchableModel={{ defaultId: key === 'videoModel' ? AUTO : defaults[key], historyKey: 'adapt-' + key }} ariaLabel={title}
         testId={`adapt-${stage}-${key.replace('Model', '')}-model`}
-        value={key === 'videoModel' && showAuto ? AUTO : value[key]} disabled={busy || !list[key].length}
-        placeholder="暂无可用模型"
+        value={key === 'videoModel' && showAuto ? autoValue : value[key]} disabled={busy || !list[key].length}
+        placeholder={key === 'videoModel' && showAuto ? video.displayName : '暂无可用模型'}
         options={[...(key === 'videoModel' ? [autoOption(recommended)] : []), ...list[key].map(m => {
           const option = modelOption(m);
           if (key !== 'videoModel') return option;

@@ -96,3 +96,23 @@ test('the Node-only CI pool runs the guardrails and runner tests despite browser
   assert.match(result.stdout, /tests\/test-offline\.test\.ts/);
   assert.doesNotMatch(result.stdout, /browser-helper/);
 });
+
+test('offline artifacts distinguish recovered retries from persistent failures and include healthy runs', t => {
+  const box = sandbox(t);
+  box.fixture('node', '');
+  box.fixture('healthy', '/* launchBrowser */');
+  box.fixture('crash', '/* launchBrowser */ if (first) throw new Error("Page crashed!");');
+  box.fixture('persistent', '/* launchBrowser */ throw new Error("Target crashed");');
+  const result = box.run();
+  assert.equal(result.status, 1);
+  const report = () => JSON.parse(readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, 'flaky-events.json'), 'utf8'));
+  const sample = report();
+  assert.deepEqual(sample.files, ['tests/agents/crash.test.ts', 'tests/agents/healthy.test.ts', 'tests/agents/persistent.test.ts']);
+  assert.deepEqual(sample.recovered, ['tests/agents/crash.test.ts']);
+  assert.deepEqual(sample.persistent, ['tests/agents/persistent.test.ts']);
+  assert.ok(sample.durationMs > 0);
+  box.fixture('persistent', '/* launchBrowser */');
+  assert.equal(box.run().status, 0);
+  assert.deepEqual(report().recovered, []);
+  assert.deepEqual(report().persistent, []);
+});

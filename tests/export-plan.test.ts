@@ -7,6 +7,7 @@ import {
   fileStem,
   inferAspectRatioFromDimensions,
   resolveDefaultExportAspectRatio,
+  sourceVideoVersions,
 } from '../web/src/components/modals/exportPlan.ts';
 
 function node(type: 'audio' | 'video' | 'image' | 'editor', x: number, y: number, ...ids: string[]): CanvasNode {
@@ -109,4 +110,14 @@ test('resolveDefaultExportAspectRatio falls back to source node aspectRatio when
   assert.equal(inferAspectRatioFromDimensions(1080, 1080), '1:1');
   assert.equal(inferAspectRatioFromDimensions(1080, 1440), '3:4');
   assert.equal(inferAspectRatioFromDimensions(1440, 1080), '4:3');
+});
+
+test('source versions preserve extensions and do not overwrite an existing version-like name', () => {
+  const videos = ['take.v2.MOV', 'take.v2-v2.mov', 'take.v2.MOV', 'draft', 'draft'].map(name => ({ name }));
+  const rows = sourceVideoVersions(videos);
+  assert.deepEqual(rows.map(row => row.download), [
+    'take.v2-v2 (2).MOV', 'take.v2-v2.mov', 'take.v2-v1.MOV', 'draft-v2', 'draft-v1',
+  ]);
+  assert.deepEqual(rows.map(row => row.version), [2, undefined, 1, 2, 1]);
+  assert.ok(rows.every((row, i) => row.asset === videos[i]));
 });

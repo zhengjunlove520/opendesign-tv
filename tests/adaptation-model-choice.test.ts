@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ModelDescriptor } from '../shared/types.ts';
-import { recommendProductionVideo } from '../shared/adapt-production.ts';
+import { editedPortraitRisk, recommendProductionVideo, recommendScriptVideo } from '../shared/adapt-production.ts';
 
 function video(id: string, durations: number[], options: Partial<ModelDescriptor> = {}) {
   return { id, modality: 'video', supportsAudioOutput: true,
@@ -29,4 +29,22 @@ test('recommendations protect locked portraits, sound, and the whole duration li
   assert.equal(recommendProductionVideo([direct, short], { preferredId: direct.id, requireFrames: true })?.id, short.id);
   assert.equal(recommendProductionVideo([{ ...long, supportsAudioOutput: false }], { requireAudio: true }), undefined);
   assert.equal(recommendProductionVideo([direct, other], { durations: [14, 15] }), undefined);
+});
+
+test('live-action preflight keeps the whole edited-frame plan compatible, including a previous recommendation', () => {
+  const seedance = video('opendesign:doubao-seedance-2-5-260628', [4, 5, 14, 30]);
+  const refOnly = video('reference-only', [14], { supportedModes: ['reference-to-video'], supportsReferenceImages: true });
+  const options = { preferredId: seedance.id, requireFrames: true, liveCast: true };
+  assert.equal(recommendScriptVideo([seedance, other], true, seedance.id), other);
+  assert.equal(recommendScriptVideo([seedance, other], false, seedance.id), seedance);
+  assert.equal(recommendProductionVideo([seedance, other, refOnly], { ...options, durations: [14] }), other);
+  assert.equal(recommendProductionVideo([seedance, refOnly, direct, short], { ...options, durations: [14] }), undefined);
+  assert.equal(recommendProductionVideo([seedance, other], { ...options, durations: [30] }), undefined);
+  assert.equal(recommendProductionVideo([seedance, other], { ...options, excluded: [other.id] }), undefined);
+  assert.equal(recommendProductionVideo([seedance, { ...other, supportsAudioOutput: false }],
+    { ...options, requireAudio: true }), undefined);
+  assert.equal(recommendProductionVideo([seedance], { liveCast: true, direct: true }), seedance);
+  assert.equal(editedPortraitRisk(seedance, true, true), false);
+  assert.equal(editedPortraitRisk(seedance.id, true, false), true);
+  assert.equal(editedPortraitRisk(seedance.id, false, false), false);
 });

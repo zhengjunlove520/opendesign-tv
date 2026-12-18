@@ -1,0 +1,29 @@
+name: Offline test history
+description: Report recovered retries and elapsed test time across runs
+inputs:
+  suite:
+    description: Stable pool and shard identifier
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      continue-on-error: true
+      with:
+        name: offline-${{ inputs.suite }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/test-results/flaky-events.json
+        retention-days: 14
+        if-no-files-found: warn
+    # GitHub scopes cache writes to this ref. A new PR can read the base history.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/offline-history.json
+        key: offline-v1-${{ inputs.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: offline-v1-${{ inputs.suite }}-
+    - shell: bash
+      run: node --experimental-strip-types scripts/ci/offline-history.ts "$RUNNER_TEMP" "$GITHUB_STEP_SUMMARY" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/offline-history.json
+        key: offline-v1-${{ inputs.suite }}-${{ github.run_id }}-${{ github.run_attempt }}

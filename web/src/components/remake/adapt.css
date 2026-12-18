@@ -182,7 +182,8 @@
     box-shadow var(--od-duration-fast) var(--od-ease-out);
 }
 
-.adp-inline::placeholder {
+.adp-inline::placeholder,
+.adp-story-title::placeholder {
   color: var(--od-placeholder);
 }
 
@@ -224,10 +225,6 @@
 @media (max-width: 720px) {
   .adp-root[data-view='hub'] {
     --adp-gutter: var(--od-space-14);
-  }
-
-  .otv-row1[data-sidebar-only] + .otv-home-shell .otv-home-main:has(.adp-root) {
-    margin-top: 0;
   }
 }
 
@@ -369,10 +366,6 @@
   min-width: 0;
 }
 
-.adp-story-title::placeholder {
-  color: var(--od-placeholder);
-}
-
 .adp-story-title-field {
   cursor: text;
 }
@@ -390,9 +383,11 @@
 }
 
 .adp-composer-card .adp-story-text {
-  min-height: 112px;
-  max-height: 320px;
-  resize: vertical;
+  field-sizing: fixed;
+  height: 112px;
+  max-height: none;
+  resize: none;
+  overflow-y: auto;
 }
 
 .adp-composer-empty {

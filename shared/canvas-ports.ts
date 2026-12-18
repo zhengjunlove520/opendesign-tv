@@ -270,6 +270,29 @@ export function reconcileEdgesForNodeMode(
     });
   }
 
+  // When switching a video node into image-to-video, an incoming edge that previously
+  // targeted `ref_image` (e.g. from reference-to-video) would otherwise keep `ref_image`
+  // while leaving `first_frame` empty and failing first-frame validation.
+  if (
+    targetNode.type === 'video' &&
+    mode === 'image-to-video' &&
+    !occupiedSingleSlots.has('first_frame') &&
+    !targetNode.data.inputAssets?.some(
+      (a) => a.kind === 'image' && a.role === 'first_frame',
+    )
+  ) {
+    const promoteIdx = nextEdges.findIndex(
+      (e) => e.target === targetNode.id && e.targetHandle === 'ref_image',
+    );
+    if (promoteIdx >= 0) {
+      nextEdges[promoteIdx] = {
+        ...nextEdges[promoteIdx],
+        targetHandle: 'first_frame',
+      };
+      remappedCount += 1;
+    }
+  }
+
   return {
     edges: remappedCount > 0 || removedCount > 0 ? nextEdges : edges,
     remappedCount,

@@ -1,0 +1,106 @@
+name: Desktop signed runtime config
+run-name: Runtime config (${{ inputs.channel }} · ${{ inputs.publish && 'publish' || 'dry-run' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Desktop config channel
+        type: choice
+        options: [test, stable]
+        required: true
+        default: test
+      publish:
+        description: Publish the verified envelope to the release bucket
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-signed-config-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.repository_id == '1496612577' && github.ref == 'refs/heads/main'
+    # The stable signing key waits for approval. The test channel does not.
+    environment: ${{ inputs.channel == 'stable' && 'runtime-config-stable' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHANNEL: ${{ inputs.channel }}
+    steps:
+      - name: Require exact main branch and channel
+        id: guard
+        shell: bash
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$CHANNEL" = test || "$CHANNEL" = stable ]]
+          echo "prefix=OPENTV_RUNTIME_CONFIG_${CHANNEL^^}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+
+      - name: Require pinned root and authenticate live sequence
+        id: sequence
+        run: |
+          next=$(node --experimental-strip-types scripts/release/runtime-config.ts next)
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Sign with the selected operational key
+        env:
+          NEXT: ${{ steps.sequence.outputs.next }}
+          KEY_PEM: ${{ secrets[format('{0}_KEY_PEM', steps.guard.outputs.prefix)] }}
+          CERT_JSON: ${{ secrets[format('{0}_CERT_JSON', steps.guard.outputs.prefix)] }}
+          REVOCATIONS_JSON: ${{ secrets[format('{0}_REVOCATIONS_JSON', steps.guard.outputs.prefix)] }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEY_PEM" && test -n "$CERT_JSON" || exit 1
+          dir=$(mktemp -d "$RUNNER_TEMP/keys.XXXXXXXX")
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s' "$KEY_PEM" > "$dir/key.pem"
+          printf '%s' "$CERT_JSON" > "$dir/cert.json"
+          # Bash 3.2 treats an empty array as unset under nounset.
+          extra=()
+          if [[ -n "$REVOCATIONS_JSON" ]]; then
+            printf '%s' "$REVOCATIONS_JSON" > "$dir/revocations.json"
+            extra+=(--revocations "$dir/revocations.json")
+          fi
+          unset KEY_PEM CERT_JSON REVOCATIONS_JSON
+          node --experimental-strip-types scripts/sign-desktop-config.ts sign \
+            --channel "$CHANNEL" --sequence "$NEXT" --payload "desktop/config/runtime-config/$CHANNEL.payload.json" \
+            --daily-key "$dir/key.pem" --cert "$dir/cert.json" ${extra[@]+"${extra[@]}"} --out "$RUNNER_TEMP/$CHANNEL.json"
+
+      - name: Verify with the desktop pin
+        env:
+          NEXT: ${{ steps.sequence.outputs.next }}
+        run: |
+          node --experimental-strip-types scripts/sign-desktop-config.ts verify \
+            --roots desktop/config/runtime-config-roots.json --channel "$CHANNEL" \
+            --min-sequence "$NEXT" --config "$RUNNER_TEMP/$CHANNEL.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-config-${{ inputs.channel }}-${{ steps.sequence.outputs.next }}
+          path: ${{ runner.temp }}/${{ inputs.channel }}.json
+          if-no-files-found: error
+
+      - name: Publish verified config to R2
+        if: inputs.publish == true
+        env:
+          BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
+          ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        run: node --experimental-strip-types scripts/release/runtime-config.ts publish

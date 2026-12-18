@@ -1,3 +1,4 @@
+import { templateCacheInputs } from '../projects/asset-paths.ts';
 import { FileCache } from '../file-cache.ts';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { mkdtemp, open, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
@@ -17,9 +18,10 @@ import {
 } from '../../shared/node-validation.ts';
 import type { CanvasDocument, ProjectMetadata } from '../../shared/types.ts';
 import type { ProjectStore } from '../projects/store.ts';
-import { resolveMediaBinaries } from './ffmpeg.ts';
+import { remakeFormats, resolveMediaBinaries } from './ffmpeg.ts';
 import { probeImageBufferDimensions, probeImageFileDimensions } from './image-dimensions.ts';
 
+export const MAX_TEMPLATE_MEDIA_BYTES = 256 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 10_000;
 const DECODE_STALL_MS = 30_000;
 const MAX_DECODE_MS = 10 * 60_000;
@@ -198,12 +200,14 @@ async function runFfprobe(
   ffprobe: string,
   filePath: string,
   signal?: AbortSignal,
+  formats?: string,
 ): Promise<FfprobeOutput | null> {
   signal?.throwIfAborted();
   try {
     const res = await runMediaCommand(
       ffprobe,
-      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams',
+        ...(formats ? ['-protocol_whitelist', 'file', '-format_whitelist', formats] : []), filePath],
       PROBE_TIMEOUT_MS,
       signal,
     );
@@ -796,6 +800,7 @@ export async function validateMediaFile(
     signal?: AbortSignal;
     binaries?: { ffmpeg?: string | null; ffprobe?: string | null };
     cacheHealth?: boolean;
+    templateMedia?: boolean;
   } = {},
 ): Promise<MediaFileValidationResult> {
   const { signal } = options;
@@ -820,16 +825,21 @@ export async function validateMediaFile(
   }
 
   signal?.throwIfAborted();
-  const inspect = () => inspectMediaFile(absPath, kind, info, signal, options.binaries);
+  if (options.templateMedia && info.size > MAX_TEMPLATE_MEDIA_BYTES) {
+    return { ok: false, kind, reason: 'corrupt', detail: 'Invalid template media size' };
+  }
+  const formats = options.templateMedia ? remakeFormats[kind] : undefined;
+  const inspect = () => inspectMediaFile(absPath, kind, info, signal, options.binaries, formats);
   // Execution preflight stays authoritative even after a transient decoder failure.
   return options.cacheHealth && !options.binaries
-    ? healthCache.read(absPath, inspect, info, kind)
+    ? healthCache.read(absPath, inspect, info, formats ?? kind)
     : inspect();
 }
 
 async function inspectMediaFile(
   absPath: string, kind: MediaInputKind, info: { size: number }, signal?: AbortSignal,
   binaries?: { ffmpeg?: string | null; ffprobe?: string | null },
+  formats?: string,
 ): Promise<MediaFileValidationResult> {
   let container;
   try {
@@ -844,8 +854,13 @@ async function inspectMediaFile(
 
   const { ffmpeg, ffprobe } = binaries ?? await resolveMediaBinaries();
 
+  // Cache hits also need validation. Reject manifests before any external
+  // probe, then restrict probing to local, self-contained media before allowing decode.
+  if (formats && (!ffprobe || (!container.iso && !validateFallbackBuffer(container.header, info.size, kind).ok))) {
+    return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Invalid template media container' };
+  }
   if (ffprobe) {
-    const probed = await runFfprobe(ffprobe, absPath, signal);
+    const probed = await runFfprobe(ffprobe, absPath, signal, formats);
     if (!probed) {
       return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Failed to probe media container' };
     }
@@ -956,7 +971,7 @@ export async function validateMediaInputs(
   const deduped: MediaInputCheckItem[] = [];
   const seen = new Set<string>();
   for (const item of items) {
-    if (!item.absPath) continue;
+    if (!item.absPath && !item.forcedReason) continue;
     const key = `${item.kind}:${item.absPath}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1097,48 +1112,33 @@ export async function inspectCanvasMediaHealth(
     assets?: readonly ConsumedMediaRef[];
   } = {},
 ): Promise<MediaHealthMap> {
-  const refs = options.assets !== undefined
-    ? options.assets
-    : collectCanvasMediaRefs(canvas, project.entities);
-  if (refs.length === 0) return {};
-
-  const deduped: ConsumedMediaRef[] = [];
-  const seen = new Set<string>();
+  const { refs: templateRefs, remotePaths } = templateCacheInputs(canvas);
+  const refs = options.assets ?? [...collectCanvasMediaRefs(canvas, project.entities), ...templateRefs];
+  if (!refs.length) return {};
+  const deduped = new Map<string, ConsumedMediaRef>();
   for (const ref of refs) {
     if (!ref.relativePath?.trim()) continue;
     const key = mediaHealthKey(ref.kind, ref.relativePath);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(ref);
+    if (!deduped.has(key)) deduped.set(key, ref);
   }
 
   const health: Record<string, MediaInputDiagnostic> = {};
-  await runWithConcurrency(deduped, VALIDATION_CONCURRENCY, async (ref) => {
-    const key = mediaHealthKey(ref.kind, ref.relativePath);
+  await runWithConcurrency([...deduped], VALIDATION_CONCURRENCY, async ([key, ref]) => {
+    const cachePath = remotePaths.get(key);
+    if (cachePath === null) return;
+    const { kind, relativePath } = ref;
+    const name = ref.label || path.basename(relativePath);
     let absPath: string;
     try {
-      absPath = await store.resolveAssetAbsolutePath(project.id, ref.relativePath);
+      absPath = await store.resolveAssetAbsolutePath(project.id, cachePath ?? ref.relativePath);
     } catch {
-      health[key] = {
-        relativePath: ref.relativePath,
-        kind: ref.kind,
-        name: ref.label || path.basename(ref.relativePath),
-        reason: 'unreadable',
-      };
+      health[key] = { kind, relativePath, name, reason: 'unreadable' };
       return;
     }
-
-    const check = await validateMediaFile(absPath, ref.kind, { signal: options.signal, cacheHealth: true });
-    if (!check.ok) {
-      health[key] = {
-        relativePath: ref.relativePath,
-        kind: ref.kind,
-        name: ref.label || path.basename(ref.relativePath),
-        reason: check.reason ?? 'corrupt',
-        ...(check.sizeBytes !== undefined ? { sizeBytes: check.sizeBytes } : {}),
-        ...(check.detail ? { detail: check.detail } : {}),
-      };
-    }
+    const { ok, reason = 'corrupt', ...details } = await validateMediaFile(absPath, kind, {
+      signal: options.signal, cacheHealth: true, templateMedia: Boolean(cachePath),
+    });
+    if (!ok && !(cachePath && reason === 'missing')) health[key] = { ...details, relativePath, name, reason };
   });
 
   return health;

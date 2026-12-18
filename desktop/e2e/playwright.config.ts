@@ -10,6 +10,7 @@ export default defineConfig({
   forbidOnly: true,
   timeout: 180_000,
   expect: { timeout: 15_000 },
+  retryStrategy: 'deferred',
   retries: [{ count: 1, condition: /firstWindow: Timeout|ECONNRESET|electron\.launch: Timeout/ }],
   use: { trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   outputDir: resolve(reports, 'results'),

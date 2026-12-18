@@ -1,4 +1,4 @@
-# OpenDesign TV artwork · 图像来源
+# OpenTV artwork · 图像来源
 
 The *Last Ferry* title, boards and keyframes, the *Night Shift* and *Signal* studies, and six template covers were made with the built-in GPT Image tool. It did not expose a version identifier. The prompts below record the inputs. Images in the repository are WebP exports.
 

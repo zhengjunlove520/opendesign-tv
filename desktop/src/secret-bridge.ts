@@ -1,7 +1,4 @@
 import type { ChildProcess } from 'node:child_process';
-import { createInterface } from 'node:readline';
-import type { Readable } from 'node:stream';
-
 export interface DesktopStorage {
   getSelectedStorageBackend(): string;
   isAsyncEncryptionAvailable(): Promise<boolean>;
@@ -33,15 +30,5 @@ export function attachSecretBridge(child: ChildProcess, storage: DesktopStorage)
       // Never send native errors or key material in diagnostics.
     }
     if (child.connected) child.send({ type: 'opentv:secret-result', id, result }, () => {});
-  });
-}
-
-export function forwardLogs(stream: Readable, prefix: string) {
-  // Read whole lines so a credential split across two pipe chunks is still masked.
-  createInterface({ input: stream, crlfDelay: Infinity }).on('line', line => {
-    const safe = line
-      .replace(/(\bBearer\s+|["']?(?:api[_-]?key|controlKey|runtimeKey|access_token|refresh_token)["']?\s*[:=]\s*["']?)[^\s"']+/gi, '$1[redacted]')
-      .replace(/\b(?:sk-|eyJ|AIza|fal_|amr_|vela_)[\w./+=:-]+/g, '[redacted]');
-    process.stderr.write(prefix + safe + '\n');
   });
 }

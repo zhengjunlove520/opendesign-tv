@@ -40,3 +40,5 @@ Model mark added 2026-12-10: the HappyWan mark (`models/happywan.svg`, used for 
 
 WorkBuddy mark (`workbuddy-color.svg`) was extracted from `nexu-io/opengame` (`docs/readme/agents/workbuddy-badge.svg`).
 Visual Studio Code mark (`vscode-color.svg`) is a minimal 24x24 ribbon icon representing Visual Studio Code in MCP host setup tabs.
+
+The Feishu mark (`feishu-color.svg`) reuses the [OpenGame community logo](https://github.com/OpenDesignHQ/opengame/blob/45694bb06becd0de1565fe1c0d4296f009997c96/packages/design-system/brand/community-feishu.svg) to identify the Feishu group.

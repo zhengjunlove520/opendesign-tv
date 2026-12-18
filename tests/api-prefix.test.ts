@@ -436,3 +436,23 @@ test('hidden remake tabs free their HTTP stream, including during backoff, and r
   hide(false);
   assert.equal(sources.length, 2);
 });
+
+test('desktop streams back off with jitter, recover promptly and release pending retries', async t => {
+  const { window: target, subscribeEvents, sources, tick, timers } = await clientFixture(t);
+  Object.assign(target, { __OPENTV_DESKTOP__: { platform: 'linux' } });
+  const stop = subscribeEvents(() => {});
+  for (const lower of [2500, 5000, 10_000, 20_000, 24_000]) {
+    sources.at(-1)!.dispatchEvent(new Event('error'));
+    const delay = tick();
+    assert.ok(delay >= lower && delay <= Math.min(30_000, lower * 1.25));
+  }
+  sources.at(-1)!.dispatchEvent(new MessageEvent('connected', { data: '{"type":"connected"}' }));
+  sources.at(-1)!.dispatchEvent(new Event('error'));
+  assert.ok(tick() <= 3125);
+  sources.at(-1)!.dispatchEvent(new Event('error'));
+  target.dispatchEvent(new Event('opentv:service-recovered'));
+  assert.equal(timers.size, 0);
+  sources.at(-1)!.dispatchEvent(new Event('error'));
+  stop();
+  assert.equal(timers.size, 0);
+});

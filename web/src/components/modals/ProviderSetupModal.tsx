@@ -1,5 +1,5 @@
+import { ModalDialog, ModalTitle } from './ModalDialog';
 import { useEffect, useState } from 'react';
-import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -39,6 +39,7 @@ export type ProviderSetupPendingAction = ({ projectId: string; canvasId: string;
     }))
   | {
       kind: 'home-launch';
+      draftId?: string;
       draft: SetupDraft;
       files?: File[];
       agentId: string;
@@ -75,7 +76,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const standalone = useAppStore(s => s.standalone);
+  const waitingOAuth = useAppStore(s => s.loginPolling);
   const canLogin = useAppStore(s => s.canLogin);
   const providers = useAppStore((s) => s.providers);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
@@ -123,7 +124,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   };
 
   const [signingIn, setSigningIn] = useState(false);
-  const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
   // Keep a created project/session for an explicit retry after a rejected turn.
   const [homeRetry, setHomeRetry] = useState<SetupLocation & { submission?: AgentTurnInput }>();
@@ -187,29 +187,10 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     (pendingAction.kind === 'run-node' && pendingAction.nodeType === 'video');
 
   const handleOpenDesignSignIn = async () => {
-    setWaitingOAuth(false);
     setSignInInitiated(true);
     setSigningIn(true);
     try {
       await loginOpenDesign({ hookId: 'provider_setup_gate', entryId });
-      if (!standalone) return;
-      const latest = useAppStore.getState().accountStatus;
-      if (latest?.error || !latest?.connectorInstalled) {
-        pushToast(
-          latest?.error || (isZh ? '未找到 OpenDesign 登录组件，请先安装 vela-cli。' : 'Install vela-cli to sign in to OpenDesign.'),
-          'error',
-        );
-        return;
-      }
-      if (!latest.signedIn) {
-        setWaitingOAuth(true);
-        pushToast(
-          isZh
-            ? '已在浏览器打开 OpenDesign 授权页，完成登录后将自动同步'
-            : 'Opened OpenDesign sign-in in your browser. Status will sync automatically.',
-          'info',
-        );
-      }
     } catch (err) {
       pushToast(
         err instanceof Error ? err.message : isZh ? '启动登录失败' : 'Failed to start sign-in',
@@ -260,6 +241,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         const project = await createProject({
           name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
           kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
+          draftId: home ? pendingAction.draftId : undefined,
         });
         destination = { projectId: project.id, canvasId: project.activeCanvasId };
         setHomeRetry(destination);
@@ -377,25 +359,20 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         : 'Sign in to run creative models right away without managing keys.';
 
   return (
-    <div
-      className="otv-modal-backdrop"
-      onClick={dismissWithTracking}
-      data-testid="provider-setup-modal"
+    <ModalDialog
+      onDismiss={dismissWithTracking}
+      onSettingsShortcut={openSettings}
+      className="otv-modal otv-setup-modal"
+      testId="provider-setup-modal"
+      busy={resuming}
     >
-      <div
-        className="otv-modal otv-setup-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="provider-setup-title"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="otv-modal-header otv-setup-header">
           <div className="otv-setup-header-text">
-            <h2 id="provider-setup-title" className="otv-modal-title otv-setup-title">
+            <ModalTitle id="provider-setup-title" className="otv-modal-title otv-setup-title">
               {providerName && !isSignedIn
                 ? isZh ? `请配置${ark ? '火山方舟（Volcengine Ark）' : providerName} API Key` : `Set up your ${providerName} API key`
                 : modalTitle}
-            </h2>
+            </ModalTitle>
             <p className="otv-setup-subtitle">{providerName && !isSignedIn
               ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
                 : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
@@ -434,7 +411,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     variant="secondary"
                     size="md"
                     disabled={resuming}
-                    onClick={() => void useAppStore.getState().refreshModels({ refresh: true })}
+                    onClick={() => void useAppStore.getState().refreshModels({ refresh: true, manual: true })}
                     data-testid="provider-setup-reload-btn"
                   >
                     {t.agentFeedback.reloadModels}
@@ -506,21 +483,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                       ? '免配 Key，1 个账号调用全模态模型，可随时与自有 Key 混用'
                       : 'Zero-key access to all modalities; mix with your own keys anytime.'}
                   </p>
-
-                  {waitingOAuth && accountStatus?.authUrl && (
-                    <div className="otv-setup-oauth-fallback">
-                      <span>{isZh ? '未自动弹出浏览器？' : 'Browser did not open?'}</span>
-                      <a
-                        href={accountStatus.authUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="otv-setup-oauth-link"
-                      >
-                        <span>{isZh ? '手动打开' : 'Open link'}</span>
-                        <RiArrowRightUpLine size={12} aria-hidden="true" />
-                      </a>
-                    </div>
-                  )}
                 </div>
               </div>}
 
@@ -597,7 +559,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             </>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

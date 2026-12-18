@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiBroadcastLine from 'open-design-ui/icons/broadcast-line';
@@ -146,7 +147,7 @@ export function ModelManagerPanel() {
           message: formatLocalApiError(
             err,
             locale === 'zh-CN',
-            locale === 'zh-CN' ? '连接测试失败，请确认本地 OpenDesign TV 服务正在运行后重试。' : 'Test error',
+            locale === 'zh-CN' ? `连接测试失败，请确认本地 ${BRAND.displayName} 服务正在运行后重试。` : 'Test error',
           ),
         },
       }));

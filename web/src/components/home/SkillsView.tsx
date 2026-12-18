@@ -1,7 +1,6 @@
 import { use, useEffect, useMemo, useRef, useState } from 'react';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
@@ -562,15 +561,19 @@ export function SkillsView() {
           if (e.target === e.currentTarget) closeDetail();
         }}
       >
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="otv-skills-dialog-close"
-          aria-label={isZh ? '关闭' : 'Close'}
-          icon={<RiCloseLine size={16} aria-hidden="true" />}
-          onClick={closeDetail}
-        />
+        <div className="otv-skills-dialog-header">
+          <span className="otv-skills-dialog-header-title">
+            {detailSkill ? (isZh ? detailSkill.titleZh : detailSkill.titleEn) : ''}
+          </span>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={isZh ? '关闭' : 'Close'}
+            icon={<RiCloseLine size={16} aria-hidden="true" />}
+            onClick={closeDetail}
+          />
+        </div>
 
         {detailLoading && !detailSkill ? (
           <div className="otv-skills-loading" id="skill-detail-dialog-title">
@@ -689,6 +692,11 @@ export function SkillsView() {
                   key={detailSkill.id}
                   className="otv-skills-source-details"
                   data-testid="skill-source-details"
+                  onToggle={(e) => {
+                    if (e.currentTarget.open) {
+                      e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                  }}
                 >
                   <summary className="otv-skills-dev-summary">
                     {isZh
@@ -761,57 +769,106 @@ export function SkillsView() {
               </div>
 
               <aside className="otv-skills-detail-side">
-                <div className="otv-skills-eyebrow">
-                  {isZh
-                    ? CATEGORY_SHORT_LABELS[detailSkill.category].zh
-                    : CATEGORY_SHORT_LABELS[detailSkill.category].en}{' '}
-                  · {boundaryShortLabel(detailSkill.executionBoundary, isZh)}
-                </div>
-                <h2 className="otv-skills-detail-title" id="skill-detail-dialog-title">
-                  {isZh ? detailSkill.titleZh : detailSkill.titleEn}
-                </h2>
-                <p className="otv-skills-detail-summary">
-                  {isZh ? detailSkill.summaryZh : detailSkill.summaryEn}
-                </p>
-
-                <div className="otv-skills-divider" />
-
-                <div className="otv-skills-io">
-                  <div>
-                    <div className="otv-skills-io-label">{isZh ? '需要准备' : 'What to provide'}</div>
-                    <div className="otv-skills-io-value">
-                      {(isZh
-                        ? detailSkill.requiredInputsZh
-                        : detailSkill.requiredInputsEn
-                      )
-                        .slice(0, 2)
-                        .join(isZh ? '；' : '; ') || '—'}
-                    </div>
+                <div className="otv-skills-detail-side-scroll">
+                  <div className="otv-skills-eyebrow">
+                    {isZh
+                      ? CATEGORY_SHORT_LABELS[detailSkill.category].zh
+                      : CATEGORY_SHORT_LABELS[detailSkill.category].en}{' '}
+                    · {boundaryShortLabel(detailSkill.executionBoundary, isZh)}
                   </div>
-                  <div>
-                    <div className="otv-skills-io-label">{isZh ? '你会得到' : 'What you get'}</div>
-                    <div className="otv-skills-io-value">
-                      {(isZh
-                        ? detailSkill.expectedDeliverablesZh
-                        : detailSkill.expectedDeliverablesEn
-                      )
-                        .slice(0, 2)
-                        .join(isZh ? '；' : '; ') || '—'}
+                  <h2 className="otv-skills-detail-title" id="skill-detail-dialog-title">
+                    {isZh ? detailSkill.titleZh : detailSkill.titleEn}
+                  </h2>
+                  <p className="otv-skills-detail-summary">
+                    {isZh ? detailSkill.summaryZh : detailSkill.summaryEn}
+                  </p>
+
+                  <div className="otv-skills-divider" />
+
+                  <div className="otv-skills-io">
+                    <div>
+                      <div className="otv-skills-io-label">{isZh ? '需要准备' : 'What to provide'}</div>
+                      <div className="otv-skills-io-value">
+                        {(isZh
+                          ? detailSkill.requiredInputsZh
+                          : detailSkill.requiredInputsEn
+                        )
+                          .slice(0, 2)
+                          .join(isZh ? '；' : '; ') || '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="otv-skills-io-label">{isZh ? '你会得到' : 'What you get'}</div>
+                      <div className="otv-skills-io-value">
+                        {(isZh
+                          ? detailSkill.expectedDeliverablesZh
+                          : detailSkill.expectedDeliverablesEn
+                        )
+                          .slice(0, 2)
+                          .join(isZh ? '；' : '; ') || '—'}
+                      </div>
                     </div>
                   </div>
                 </div>
 
                 <div className="otv-skills-detail-actions">
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="lg"
-                    disabled={!detailSkill.enabled}
-                    onClick={() => handleUseSkill(detailSkill)}
-                    data-testid="skill-detail-use-btn"
-                  >
-                    {isZh ? '在对话中使用' : 'Use in chat'}
-                  </Button>
+                  <div className="otv-skills-detail-actions-row">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      className="otv-skills-cta-primary"
+                      disabled={!detailSkill.enabled}
+                      onClick={() => handleUseSkill(detailSkill)}
+                      data-testid="skill-detail-use-btn"
+                    >
+                      {isZh ? '在对话中使用' : 'Use in chat'}
+                    </Button>
+                    {standalone && (
+                      <Dropdown>
+                        <DropdownTrigger
+                          render={
+                            <IconButton
+                              type="button"
+                              variant="secondary"
+                              size="lg"
+                              aria-label={isZh ? '更多操作' : 'More options'}
+                              data-testid="skill-detail-more-menu"
+                              icon={<RiMoreLine size={16} aria-hidden="true" />}
+                            />
+                          }
+                        />
+                        <DropdownContent
+                          container={detailDialogRef}
+                          placement="bottom-end"
+                          positionerClassName="otv-od-positioner"
+                        >
+                          <DropdownItem
+                            disabled={installingId === `${detailSkill.id}:claude`}
+                            onClick={() => void handleInstallOne(detailSkill, 'claude')}
+                          >
+                            {isZh ? '安装到 Claude Code' : 'Install to Claude Code'}
+                          </DropdownItem>
+                          <DropdownItem onClick={() => void handleToggleEnabled(detailSkill)}>
+                            {detailSkill.enabled
+                              ? isZh
+                                ? '停用此技能'
+                                : 'Disable skill'
+                              : isZh
+                                ? '重新启用'
+                                : 'Enable skill'}
+                          </DropdownItem>
+                          {detailSkill.origin === 'custom' && (
+                            <DropdownItem
+                              onClick={() => void handleDeleteCustom(detailSkill)}
+                            >
+                              {isZh ? '删除自定义技能' : 'Delete custom skill'}
+                            </DropdownItem>
+                          )}
+                        </DropdownContent>
+                      </Dropdown>
+                    )}
+                  </div>
                   {standalone && (
                     <Button
                       type="button"
@@ -830,75 +887,6 @@ export function SkillsView() {
                     </Button>
                   )}
                 </div>
-
-                <details className="otv-skills-dev-details">
-                  <summary className="otv-skills-dev-summary">
-                    {isZh ? '技术信息与 MCP' : 'Technical & MCP'}
-                  </summary>
-                  <div className="otv-skills-dev-body">
-                    <div className="otv-skills-dev-row">
-                      <span>{isZh ? '快捷指令' : 'Slash'}</span>
-                      <code className="otv-skills-dev-code">{detailSkill.slashCommand}</code>
-                    </div>
-                    <div className="otv-skills-dev-row">
-                      <code className="otv-skills-dev-code" title={detailSkill.resourceUri}>
-                        {detailSkill.resourceUri}
-                      </code>
-                      <IconButton
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        aria-label={isZh ? '复制 MCP 地址' : 'Copy MCP URI'}
-                        icon={
-                          copiedKey === 'uri' ? (
-                            <RiCheckLine size={12} aria-hidden="true" />
-                          ) : (
-                            <RiFileCopyLine size={12} aria-hidden="true" />
-                          )
-                        }
-                        onClick={() => void handleCopy('uri', detailSkill.resourceUri)}
-                      />
-                    </div>
-                    {standalone && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          loading={installingId === `${detailSkill.id}:claude`}
-                          onClick={() => void handleInstallOne(detailSkill, 'claude')}
-                        >
-                          {isZh ? '安装到 Claude Code' : 'Install to Claude Code'}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => void handleToggleEnabled(detailSkill)}
-                        >
-                          {detailSkill.enabled
-                            ? isZh
-                              ? '停用此技能'
-                              : 'Disable skill'
-                            : isZh
-                              ? '重新启用'
-                              : 'Enable skill'}
-                        </Button>
-                        {detailSkill.origin === 'custom' && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
-                            onClick={() => void handleDeleteCustom(detailSkill)}
-                          >
-                            {isZh ? '删除自定义技能' : 'Delete custom skill'}
-                          </Button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </details>
               </aside>
             </div>
           )

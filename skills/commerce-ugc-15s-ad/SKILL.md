@@ -1,6 +1,6 @@
 ---
 name: commerce-ugc-15s-ad
-description: Build a conversion-focused 15-second vertical 9:16 commerce/UGC ad pipeline on OpenDesign TV (3s pain hook -> product macro -> lip-sync presenter -> CTA card + FFmpeg SRT cut) with budget confirmation before generation.
+description: Build a conversion-focused 15-second vertical 9:16 commerce/UGC ad pipeline on OpenTV (3s pain hook -> product macro -> lip-sync presenter -> CTA card + FFmpeg SRT cut) with budget confirmation before generation.
 ---
 
 # 15s Commerce & UGC Performance Ad (15秒买量带货与口播成片)
@@ -15,7 +15,7 @@ Produce punchy `9:16` 15-second product/UGC performance ads combining real produ
 
 ## 2. 4-Beat 15-Second Conversion Structure
 
-| Beat | Duration | Visual & OpenDesign TV Model | Audio & Copy Role |
+| Beat | Duration | Visual & OpenTV Model | Audio & Copy Role |
 | --- | --- | --- | --- |
 | Beat 1 · Pain Hook | `3s` | Relatable frustration close-up (`google/nano-banana-3/text-to-image` -> `minimax/h3-developer/image-to-video`, `$0.015/s`) | Punchy question hook (`rhythm-hook-3s`) |
 | Beat 2 · Hero Product Reveal | `4s` | Imported product photo -> `google/nano-banana-3/edit` -> `minimax/h3-fast/reference-to-video` (`$0.044/s`) | Key differentiator + crisp SFX hit (`elevenlabs/sfx-v3/text-to-sound-effects`) |

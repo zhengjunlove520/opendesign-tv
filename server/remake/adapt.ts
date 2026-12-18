@@ -8,12 +8,11 @@ import { analyzeTimeline, availableReader, EVIDENCE_VERSION, type Generate } fro
 import { READER } from './episode-video.ts';
 import { proposeShot } from './shot-revision.ts';
 import { replanDraft } from './replan.ts';
-import { preferredSceneModel, supportsTimedTakes } from '../../shared/adapt-timing.ts';
 import { editedLines, lineProblem } from '../../shared/scene-dialogue.ts';
 import { parseScenes, scenePrompt } from './scene-plan.ts';
 import { reviewScript } from './script-review.ts';
-import { configureProduction, LIVE_ACTION_STYLE, liveGenre, preferDirectScene } from '../../shared/adapt-production.ts';
-import { draftTimingDirection, MAX_EPISODE_SEC, MAX_SHOT_SEC, planShotTiming, runtimeSec, episodeLimitWarning, shootingDurations } from '../../shared/adapt-timing.ts';
+import { configureProduction, editedPortraitRisk, hasLiveCast, LIVE_ACTION_STYLE, liveGenre, preferDirectScene, recommendScriptVideo } from '../../shared/adapt-production.ts';
+import { supportsTimedTakes, draftTimingDirection, MAX_EPISODE_SEC, MAX_SHOT_SEC, planShotTiming, runtimeSec, episodeLimitWarning, shootingDurations } from '../../shared/adapt-timing.ts';
 import { ADAPT_BEAT_STAGES } from '../../shared/remake-types.ts';
 import { castVoices } from '../../shared/speech-voices.ts';
 import {
@@ -1046,13 +1045,13 @@ export class AdaptService {
     if (input.videoModelMode === 'fixed' && !input.videoModel?.trim()) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
     }
-    const recommendedVideoModel = input.videoModel ||
-      (automatic ? preferredSceneModel(videoModels ?? [])?.id : undefined) ||
+    const planModel = liveAction && (input.videoModelMode === 'auto' || !input.videoModel)
+      ? recommendScriptVideo(videoModels ?? [], true, input.videoModel)?.id : input.videoModel;
+    const recommendedVideoModel = planModel ||
       (liveAction ? 'opendesign:happywan' : chosenSuggestion?.recommendedVideoModel) ||
       (chosenSuggestion?.recommendedKind === 'comic-drama'
         ? 'opendesign:doubao-seedance-2-5-flash-261115' : 'opendesign:happywan');
-    // Planning can proceed offline. Re-check the selected model when compiling
-    // the workflow, since the user can switch models after reading the draft.
+    // Re-check when compiling, since the user can switch models after reading the draft.
     const selectedModel = videoModels?.find(m => m.id === recommendedVideoModel);
     if (input.videoModelMode && (!selectedModel || selectedModel.available === false)) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '视频模型当前不可用，请重新选择或使用智能推荐。');
@@ -1322,7 +1321,8 @@ export class AdaptService {
       const draft = input.draft ?? generated ?? await optionalJson<AdaptDraft>(path.join(dir, 'draft.json'));
       if (!draft) throw new RemakeError(404, 'NOT_FOUND', 'Adaptation run not found.');
       if (await this.liveWorkflow(dir)) runId = newRunId();
-      return this.store.withProjectCreation(() => this.createWorkflow(input, analysis, runId, draft, tracking));
+      const planned = generated?.videoModelMode === 'auto' ? { ...input, videoModel: generated.recommendedVideoModel } : input;
+      return this.store.withProjectCreation(() => this.createWorkflow(planned, analysis, runId, draft, tracking));
     });
   }
 
@@ -1336,19 +1336,15 @@ export class AdaptService {
     const chosenSuggestion = draft.suggestionSnapshot ??
       await this.suggestion(analysis, draft.suggestionId ?? input.suggestionId);
     const aspectRatio: AspectRatio = input.aspectRatio ?? draft.aspectRatio ?? analysis.aspectRatio ?? '9:16';
-
     const caps = await this.remake.capabilities();
     const imageModel = input.imageModel || caps.imageModel || 'opendesign:nano-banana-3';
     if ((input.videoModelMode ?? draft.videoModelMode) === 'fixed' &&
         !input.videoModel?.trim() && !draft.recommendedVideoModel?.trim()) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
     }
-    const videoModel =
-      input.videoModel ||
-      draft.recommendedVideoModel ||
-      (draft.recommendedKind === 'comic-drama'
-        ? 'opendesign:doubao-seedance-2-5-flash-261115'
-        : caps.videoModel || 'opendesign:happywan');
+    const fallbackVideo = draft.recommendedKind === 'comic-drama' ? 'opendesign:doubao-seedance-2-5-flash-261115'
+      : caps.videoModel || 'opendesign:happywan';
+    const videoModel = input.videoModel || draft.recommendedVideoModel || fallbackVideo;
     const audioModel = input.audioModel || caps.audioModel || 'opendesign:byteplus-tts-2';
     const video = (await this.providers.listModels?.({ modality: 'video' }))?.find(m => m.id === videoModel);
     const videoModelMode = input.videoModelMode ?? draft.videoModelMode;
@@ -1368,6 +1364,10 @@ export class AdaptService {
     const scenes = draft.scenes;
     const staged = draft.shots.some(shot => shot.lines !== undefined);
     const directVideo = input.directVideo ?? (preferDirectScene(draft.shots, video, !!imageModel) && !characters.some(c => c.photoUrl || c.libraryItemId));
+    if ((videoModelMode === 'auto' || (!videoModelMode && !input.videoModel)) &&
+        editedPortraitRisk(video ?? videoModel, hasLiveCast(draft), directVideo)) {
+      throw new RemakeError(422, 'PORTRAIT_INPUT_REVIEW', 'Edited portraits may require review. Choose another video model or explicitly select this model.');
+    }
     if (directVideo && (!video?.supportedModes?.includes('text-to-video') || video.available === false ||
         characters.some(c => c.photoUrl || c.libraryItemId))) {
       throw new RemakeError(422, 'VIDEO_MODE', '请为定妆人物使用首帧，或选择支持文生视频的模型。');

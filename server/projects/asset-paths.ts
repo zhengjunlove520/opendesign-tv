@@ -1,5 +1,41 @@
+import { createHash } from 'node:crypto';
+import { isTemplateMedia, mediaBaseName, mediaHealthKey, type ConsumedMediaRef } from '../../shared/media-refs.ts';
 import { isExternalAssetUrl, localAssetLocation } from '../../shared/asset-urls.ts';
 import type { AssetItem, AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
+
+export interface TemplateMediaSource {
+  kind: 'video' | 'audio';
+  url: string;
+  cachePath: string;
+}
+
+export function templateMediaSource(ref: AssetRef): TemplateMediaSource | undefined {
+  if (!isTemplateMedia(ref) || (ref.kind !== 'video' && ref.kind !== 'audio')) return;
+  // Template paths are display identifiers only. Different URLs can reuse the same placeholder.
+  const key = createHash('sha256').update(ref.url).digest('hex');
+  const ext = ref.kind === 'video' ? 'mp4' : /\.wav$/i.test(ref.relativePath) ? 'wav' : 'mp3';
+  return { kind: ref.kind, url: ref.url, cachePath: `assets/.template-media/${key}.${ext}` };
+}
+
+export function templateCacheInputs(canvas: CanvasDocument) {
+  const refs: ConsumedMediaRef[] = [];
+  const remotePaths = new Map<string, string | null>();
+  for (const node of canvas.nodes) {
+    for (const asset of node.data?.outputAssets ?? []) {
+      const source = templateMediaSource(asset);
+      if (!source) continue;
+      const { kind, cachePath } = source;
+      const { relativePath } = asset;
+      const key = mediaHealthKey(kind, relativePath);
+      if (!remotePaths.has(key)) refs.push({ kind, relativePath, label: asset.name?.trim() || mediaBaseName(relativePath) });
+      // A path-only health key cannot identify which copy a node consumes. In
+      // ambiguous cases leave validation to the stitch job with its exact URL.
+      const known = remotePaths.get(key);
+      remotePaths.set(key, known === undefined || known === cachePath ? cachePath : null);
+    }
+  }
+  return { refs, remotePaths };
+}
 
 export function storedAsset<T extends AssetRef>(asset: T, projectId?: string): T {
   const { relativePath, sourceProjectId } = localAssetLocation(asset);
@@ -62,4 +98,23 @@ export function storedNodes(nodes: CanvasNode[], projectId?: string): CanvasNode
 
 export function storedCanvas(canvas: CanvasDocument): CanvasDocument {
   return { ...canvas, nodes: storedNodes(canvas.nodes, canvas.projectId) };
+}
+
+export function toAssetRef(item: AssetItem): AssetRef {
+  return {
+    ...(item.imageOrigin && { imageOrigin: item.imageOrigin }),
+    id: item.id,
+    relativePath: item.relativePath,
+    url: item.url,
+    kind: item.kind,
+    category: item.category,
+    role: item.role,
+    mimeType: item.mimeType,
+    name: item.name,
+    width: item.width,
+    height: item.height,
+    durationSec: item.durationSec,
+    sizeBytes: item.sizeBytes,
+    createdAt: item.createdAt,
+  };
 }

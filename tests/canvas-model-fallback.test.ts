@@ -7,9 +7,9 @@ import {
   FALLBACK_VIDEO_T2V_MODEL_PRESET,
   resolveUnsupportedMediaFallback,
 } from '../shared/account-models.ts';
-import { pickPreferredOpenDesignModel } from '../shared/model-capabilities.ts';
+import { pickPreferredOpenDesignModel, speechVoiceState } from '../shared/model-capabilities.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
-import type { ModelDescriptor, ProviderConfig } from '../shared/types.ts';
+import type { CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import { loadGraphModels } from '../server/projects/account-models.ts';
 import type { ProviderService } from '../server/providers/store.ts';
 
@@ -273,4 +273,76 @@ test('loadGraphModels preserves local H3 aliases during signed-in template bindi
   graph.bind('image', localImage, true, true);
   assert.equal(localImage.model, 'local-h3-image');
   assert.equal(localImage.providerId, undefined);
+});
+
+test('OPEND-7524: unsupported audio respects task, voice history and provider pins', () => {
+  const speech: ModelDescriptor = { ...OD_MODELS[0], id: 'opendesign:tts', modality: 'audio',
+    categories: ['TEXT-TO-SPEECH'], capabilities: { voices: ['Alice'], defaultVoice: 'Alice' } };
+  const bgm = { ...speech, id: 'opendesign:music', categories: ['TEXT-TO-MUSIC'], capabilities: {} };
+  const opts = { models: [bgm, speech], providers: [OD_PROVIDER], signedIn: true };
+  const data = { model: 'libtv/audio' };
+  const patch = resolveUnsupportedMediaFallback('audio', data, opts);
+  assert.equal(patch?.model, speech.id);
+  assert.equal(patch?.voiceId, 'Alice');
+  assert.equal(patch?.speakerVoice, 'Alice');
+  assert.equal(resolveUnsupportedMediaFallback('audio', { ...data, audioTrackKind: 'bgm' }, opts)?.model, bgm.id);
+  const old = { ...data, voiceId: 'existing' };
+  const unknown = { ...speech, capabilities: {} };
+  const migrated = resolveUnsupportedMediaFallback('audio', old, { ...opts, models: [unknown] });
+  assert.equal(migrated?.voiceId, 'existing');
+  assert.ok(speechVoiceState(unknown, { ...old, ...migrated }).blocked);
+  assert.equal(resolveUnsupportedMediaFallback('audio', { ...data, providerId: 'custom' }, opts), undefined);
+  assert.equal(resolveUnsupportedMediaFallback('audio', data, { ...opts, signedIn: false }), undefined);
+});
+
+test('OPEND-7524: template preserves custom audio routes and resolves account aliases', async () => {
+  const studio: ProviderConfig = { ...ATLAS_NO_KEY, kind: 'openai-compatible', id: 'studio', hasApiKey: true };
+  const tts: ModelDescriptor = { ...OD_MODELS[0], id: 'opendesign:byteplus-tts-2', modality: 'audio', categories: ['TEXT-TO-SPEECH'] };
+  const custom = { ...tts, id: 'private-dubber', providerId: studio.id, providerKind: studio.kind };
+  const graph = await loadGraphModels({
+    listProviders: async () => [OD_PROVIDER, studio], getAccountStatus: async () => ({ signedIn: true }),
+    listModelsWithWarnings: async (opts?: { providerId?: string }) => ({ models: opts?.providerId ? [tts] : [tts, custom], warnings: [] }),
+    mediaCatalog: async () => () => ({}), getUserSettings: async () => ({}),
+  } as unknown as ProviderService, [], { allowFallbackOnly: true });
+  const nodes = [custom.id, 'studio/private-dubber', 'libtv-tts'].map((model): CanvasNode => ({
+    id: model, type: 'audio', position: { x: 0, y: 0 }, data: { label: model, nodeType: 'audio', status: 'idle', model },
+  }));
+  graph!.bindTemplate({ nodes, edges: [] });
+  assert.deepEqual(nodes.map(n => n.data.model), [custom.id, 'studio/private-dubber', tts.id]);
+});
+
+test('OPEND-7499: template routes mixed legacy and frame inputs by actual reference capacity', async () => {
+  const models = OD_MODELS.map(m => m.modality === 'video' ? { ...m,
+    supportedModes: ['reference-to-video'], capabilities: { maxInputImages: m.id.endsWith('happywan') ? 1 : 4 },
+  } : m);
+  const graph = await loadGraphModels({
+    listProviders: async () => [OD_PROVIDER], getAccountStatus: async () => ({ signedIn: true }),
+    listModelsWithWarnings: async () => ({ models, warnings: [] }),
+    mediaCatalog: async () => () => ({}), getUserSettings: async () => ({}),
+  } as unknown as ProviderService, [], { allowFallbackOnly: true });
+  assert.ok(graph);
+  const nodes = ['a', 'b', 'v'].map((id): CanvasNode => ({
+    id, type: id === 'v' ? 'video' : 'image', position: { x: 0, y: 0 },
+    data: { label: id, nodeType: id === 'v' ? 'video' : 'image', status: 'idle', model: id === 'v' ? 'star-video2' : 'libtv/image', prompt: 'shot' },
+  }));
+  for (const handles of [['in', 'in'], ['first_frame', 'ref_image'], ['ref_image', 'ref_image']]) {
+    const canvas = { nodes: structuredClone(nodes), edges: handles.map((targetHandle, i) =>
+      ({ id: String(i), source: nodes[i].id, target: 'v', targetHandle })) };
+    graph.bindTemplate(canvas);
+    assert.equal(canvas.nodes[2].data.mode, 'reference-to-video');
+    assert.equal(canvas.nodes[2].data.model, 'opendesign:magi-2');
+    assert.equal(canvas.edges.length, 2);
+  }
+  const both = models.map(m => ({ ...m, capabilities: { maxInputImages: 4 } }));
+  assert.equal(resolveUnsupportedMediaFallback('video', { model: 'magi-2' }, {
+    signedIn: true, models: both, providers: [OD_PROVIDER], referenceCount: 2,
+  })?.model, 'opendesign:magi-2');
+  const still = structuredClone(nodes[0]);
+  Object.assign(still.data, { status: 'completed', prompt: '', outputAssets: ['a.png', 'b.png'].map(relativePath => ({ kind: 'image', relativePath })) });
+  const clip = structuredClone(nodes[2]);
+  graph.bindTemplate({ nodes: [still, clip], edges: [{ id: 'both', source: still.id, target: clip.id }] });
+  assert.equal(clip.data.mode, 'reference-to-video');
+  nodes[2].data.mode = 'image-to-video';
+  graph.bindTemplate({ nodes, edges: nodes.slice(0, 2).map(n => ({ id: n.id, source: n.id, target: 'v' })) });
+  assert.equal(nodes[2].data.mode, 'image-to-video');
 });

@@ -1,4 +1,8 @@
-import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage.ts';
+import { BRAND } from '../../shared/brand.ts';
+import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage-contract.ts';
+import { isAutomatedUserAgent } from '../../shared/tracking-guards.ts';
+import { parseUpdateReady } from './components/updates/updateReadyState.ts';
+import { parseUpdateStatus } from '../../shared/update-status.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
@@ -11,17 +15,45 @@ type ThemeSource = Theme | 'system';
 type SelectFolder = () => Promise<string | null>;
 type OpenResult = { ok: boolean; error?: string };
 
+export interface NativePermissionSnapshot {
+  supported: boolean;
+  accessibility: boolean;
+  screenCapture: boolean;
+  microphone: boolean;
+  appPath: string | null;
+}
+
+export interface NativeCursorOverlayPayload {
+  action: 'move' | 'click' | 'guide' | 'hide';
+  space?: 'viewport' | 'screen';
+  x?: number;
+  y?: number;
+  label?: string;
+  mode?: 'drive' | 'guide' | 'dry-run';
+  rect?: { x: number; y: number; width: number; height: number };
+  autoHideMs?: number;
+}
+
 interface Preload {
+  startupLocale?: string;
+  resumeLocale?: boolean;
   platform?: ClientPlatform;
   insetLeft?: number;
+  canvasDrafts?: import('../../shared/canvas-drafts.ts').DesktopDrafts;
+  pageZoom?: () => number;
   storage?: StorageAction;
   selectFolder?: SelectFolder;
+  saveMedia?: (source: string, title: string) => Promise<string | null | false>;
   getAppInfo?: () => Promise<unknown>;
+  getTrackingContext?: () => Promise<unknown>;
   openLogsDir?: () => Promise<void>;
   exportDiagnostics?: (client?: unknown) => Promise<void>;
   rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
+  subscribeUpdateStatus?: (callback: (state: unknown) => void) => () => void;
+  subscribeUpdateReady?: (callback: (state: unknown) => void) => () => void;
+  updateReadyAction?: (action: UpdateReadyAction, version: string, source?: 'banner' | 'settings') => Promise<void>;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
@@ -30,6 +62,13 @@ interface Preload {
   setTheme?: (theme: Theme, themeSource?: ThemeSource) => Promise<void>;
   openExternal?: (url: string) => Promise<OpenResult>;
   subscribeMenuActions?: (callback: (action: string) => void) => () => void;
+  getNativePermissions?: () => Promise<NativePermissionSnapshot>;
+  openPermissionGuide?: (pane: 'accessibility' | 'screen', locale?: string) => Promise<NativePermissionSnapshot>;
+  closePermissionGuide?: () => Promise<void>;
+  // Resolves false when the user cancels the restart.
+  relaunchApp?: () => Promise<boolean | void>;
+  captureWindow?: () => Promise<string | null>;
+  updateCursorOverlay?: (payload: NativeCursorOverlayPayload) => Promise<void>;
 }
 
 interface HostWindow {
@@ -38,7 +77,17 @@ interface HostWindow {
   navigator?: Pick<Navigator, 'platform' | 'userAgent'>;
 }
 
+export function desktopCanvasDrafts() {
+  return typeof window !== 'undefined' ? (window as HostWindow).__OPENTV_DESKTOP__?.canvasDrafts : undefined;
+}
+
+export function isAutomatedBrowserAgent(): boolean {
+  if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return false;
+  return typeof navigator !== 'undefined' && isAutomatedUserAgent(navigator.userAgent);
+}
+
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.
+export const mediaSave = 'opentv.mediaSave@1';
 export const folder = 'opentv.folder@1';
 export const external = 'opentv.external@1';
 export const nativeLocale = 'opentv.locale@1';
@@ -50,15 +99,22 @@ export const apiEnvironment = 'opentv.apiEnvironment@1';
 export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
 export const storage = 'opentv.storage@1';
+export const trackingContext = 'opentv.trackingContext@1';
 export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
+export const nativePermissions = 'opentv.nativePermissions@1';
+
+export type UpdateReadyAction = 'shown' | 'later' | 'restart';
+export { parseUpdateReady, type UpdateReadyState } from './components/updates/updateReadyState.ts';
 
 export interface ProductHost extends UniversalHostBridge {
   available: ShellSdk['available'];
   platform: ClientPlatform;
   surface: 'web' | 'desktop';
-  insets?: { paddingLeft?: number; paddingRight?: number };
+  startupLocale?: UiLocale;
+  resumeLocale?: boolean;
+  insets?: { paddingLeft?: number; paddingRight?: number; minHeight?: number };
 }
 
 function clientPlatform(nav?: HostWindow['navigator']): ClientPlatform {
@@ -82,9 +138,16 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   const desktop = win?.__OPENTV_DESKTOP__;
   const select = desktop?.selectFolder ?? win?.opentvDesktop?.selectFolder;
   const platform = desktop?.platform ?? clientPlatform(win?.navigator);
-  const insets = desktop
-    ? desktop.platform === 'win32' ? { paddingRight: 138 } : { paddingLeft: desktop.insetLeft ?? 76 }
-    : undefined;
+  const getInsets = () => {
+    if (!desktop) return;
+    const zoom = desktop.pageZoom?.() || 1;
+    const win = desktop.platform === 'win32';
+    const controls = desktop.pageZoom && (win || desktop.platform === 'darwin')
+      ? { minHeight: Math.ceil((win ? 40 : 36) / zoom) } : {};
+    return win
+      ? { ...controls, paddingRight: Math.ceil(138 / zoom) }
+      : { ...controls, paddingLeft: Math.ceil((desktop.insetLeft ?? 76) / zoom) };
+  };
 
   const providers: Provider[] = [];
   // Electron calls flushCanvasSaves before showing its native discard dialog.
@@ -95,7 +158,15 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   }
   const { getAppInfo, setLocale, setTheme, openExternal, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
-  if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
+  const saveMedia = desktop?.saveMedia;
+  if (saveMedia) providers.push({
+    id: mediaSave,
+    methods: {
+      save: async ({ source, title }) => typeof source === 'string' && typeof title === 'string'
+        ? hostOk(await saveMedia(source, title)) : invalid,
+    },
+  });
+  if (desktop) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(getInsets()) } });
   const switchEnvironment = desktop?.switchApiEnvironment;
   if (switchEnvironment) {
     providers.push({
@@ -131,14 +202,31 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
-  const { checkForUpdates, subscribeUpdateChecking } = desktop ?? {};
+  const { checkForUpdates, subscribeUpdateChecking, subscribeUpdateStatus, subscribeUpdateReady, updateReadyAction } = desktop ?? {};
   if (typeof checkForUpdates === 'function') {
+    const methods: Record<string, Handler> = { checkForUpdates: async () => hostOk(await checkForUpdates()) };
+    if (typeof updateReadyAction === 'function') {
+      methods.readyAction = async ({ action, version, source }) => {
+        if ((action !== 'shown' && action !== 'later' && action !== 'restart') || typeof version !== 'string' ||
+            (source !== undefined && source !== 'banner' && source !== 'settings')) return invalid;
+        await updateReadyAction(action, version, source);
+        return hostOk(null);
+      };
+    }
     providers.push({
       id: appUpdates,
-      methods: { checkForUpdates: async () => hostOk(await checkForUpdates()) },
-      events: subscribeUpdateChecking ? ['checking'] : [],
+      methods,
+      events: [
+        ...(subscribeUpdateStatus ? ['status'] : []),
+        ...(subscribeUpdateChecking ? ['checking'] : []),
+        ...(subscribeUpdateReady && updateReadyAction ? ['ready'] : []),
+      ],
     });
   }
+  const getTrackingContext = desktop?.getTrackingContext;
+  if (typeof getTrackingContext === 'function') providers.push({
+    id: trackingContext, methods: { get: async () => hostOk(await getTrackingContext()) },
+  });
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
   if (typeof setLocale === 'function') {
     providers.push({
@@ -188,10 +276,44 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     };
   }
   if (Object.keys(controls).length) providers.push({ id: windowControls, methods: controls });
+  const { getNativePermissions, openPermissionGuide, closePermissionGuide, relaunchApp, captureWindow, updateCursorOverlay } = desktop ?? {};
+  if (typeof getNativePermissions === 'function') {
+    const permMethods: Record<string, Handler> = {
+      getStatus: async () => hostOk(await getNativePermissions()),
+    };
+    if (typeof openPermissionGuide === 'function') {
+      permMethods.openGuide = async ({ pane, locale }) => {
+        const target = pane === 'screen' ? 'screen' : 'accessibility';
+        const lang = typeof locale === 'string' ? locale : undefined;
+        return hostOk(await openPermissionGuide(target, lang));
+      };
+    }
+    if (typeof closePermissionGuide === 'function') {
+      permMethods.closeGuide = async () => {
+        await closePermissionGuide();
+        return hostOk(null);
+      };
+    }
+    if (typeof relaunchApp === 'function') {
+      permMethods.relaunch = async () => hostOk(await relaunchApp() === true);
+    }
+    if (typeof captureWindow === 'function') {
+      permMethods.captureWindow = async () => hostOk(await captureWindow());
+    }
+    if (typeof updateCursorOverlay === 'function') {
+      permMethods.cursorOverlay = async (params) => {
+        await updateCursorOverlay(params as unknown as NativeCursorOverlayPayload);
+        return hostOk(null);
+      };
+    }
+    providers.push({ id: nativePermissions, methods: permMethods });
+  }
   if (typeof subscribeMenuActions === 'function') providers.push({ id: menu, methods: {}, events: ['action'] });
 
   return {
-    platform, insets, surface: desktop ? 'desktop' : 'web',
+    startupLocale: parseUiLocale(desktop?.startupLocale),
+    resumeLocale: desktop?.resumeLocale,
+    platform, get insets() { return getInsets(); }, surface: desktop ? 'desktop' : 'web',
     info: async () => ({
       // A legacy folder picker alone does not establish a desktop surface.
       hostKind: desktop ? 'electron' : 'web',
@@ -217,7 +339,11 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     },
     subscribe(id, event, callback) {
       try {
+        if (id === appUpdates && event === 'status' && checkForUpdates) return subscribeUpdateStatus?.(value => callback(parseUpdateStatus(value))) ?? noop;
         if (id === appUpdates && event === 'checking' && checkForUpdates) return subscribeUpdateChecking?.(callback) ?? noop;
+        if (id === appUpdates && event === 'ready' && checkForUpdates && updateReadyAction) {
+          return subscribeUpdateReady?.(state => callback(parseUpdateReady(state))) ?? noop;
+        }
         if (id === menu && event === 'action') return subscribeMenuActions?.(callback) ?? noop;
         return noop;
       } catch {
@@ -235,7 +361,7 @@ let current: ProductHost | undefined;
 export function getHost(): ProductHost {
   if (!current) {
     if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) {
-      throw new Error('OpenDesign TV host is not bound');
+      throw new Error(`${BRAND.displayName} host is not bound`);
     }
     try {
       current = createStandaloneHost(typeof window === 'undefined' ? undefined : window as HostWindow);
@@ -266,4 +392,23 @@ export function bindShellHost(sdk: ShellSdk) {
     invoke: (...args) => bridge.invoke(...args),
     subscribe: (...args) => bridge.subscribe(...args),
   });
+}
+
+// Remember the page before asking: an approved relaunch can exit before the reply arrives.
+// A cancelled restart must not leave the marker for an unrelated later launch.
+let relaunching = 0;
+export async function relaunchAndReturn(host: Pick<ProductHost, 'invoke'>, storage: () => Pick<Storage, 'setItem' | 'removeItem'>, target: string) {
+  const remember = (value?: string) => {
+    try {
+      if (value) storage().setItem('otv_relaunch_return', value);
+      else storage().removeItem('otv_relaunch_return');
+    } catch {
+      // fail-open: storage can be unavailable; the relaunch itself still works.
+    }
+  };
+  remember(target);
+  relaunching++;
+  const result = await host.invoke<boolean>(nativePermissions, 'relaunch').finally(() => relaunching--);
+  // A repeated click is refused while the first request is still saving the canvas.
+  if ((!result.ok || result.data !== true) && !relaunching) remember();
 }

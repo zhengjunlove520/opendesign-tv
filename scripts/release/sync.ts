@@ -1,13 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { channelObjects, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
+import { channelObjects, compatPayloadPairs, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
 import { checkInstalledClients } from './compatibility.ts';
 import { buildCard, send } from './feishu-release-card.ts';
-import { completeRelease, moveLatest, promotionTarget, rollbackTag, updateNotes, type Release } from './github.ts';
+import { recordSyncAction, syncActionTime, withReleaseFacts } from './feishu-release-facts.ts';
+import { liveRollout, loadStartRollout, stableStartPercentage, startRollout } from './default-rollout.ts';
+import { completeRelease, moveLatest, promotionTarget, repo, rollbackTag, updateNotes, type Release } from './github.ts';
+import { releaseTarget } from './tag.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
+import { checkPromotion, pendingPromotion } from './prepare-draft.ts';
 import { updatePointers } from './pointers.ts';
-import { latestKey, publish, r2Store } from './r2.ts';
+import { downloadPublic, latestKey, publish, r2Store } from './r2.ts';
 
 const env = process.env;
 const dir = join(env.RUNNER_TEMP!, 'opentv-release');
@@ -16,11 +20,12 @@ const latest = join(dir, 'latest.json');
 const snapshot = join(dir, 'github.json');
 const card = join(dir, 'card.json');
 const dryRun = env.DRY_RUN !== 'false';
-const percentage = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
-const staged = partial(percentage);
+const requested = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
+// Steps after prepare reuse its start rollout, e.g. 10% for a new stable release.
+let percentage = requested ?? loadStartRollout(dir);
+let staged = partial(percentage);
 if (env.MIN_VERSION && staged) throw new Error('Set min_version only at full rollout');
 
-const repo = 'nexu-io/opendesign-tv';
 
 function listReleases() {
   const releases = execFileSync('gh', [
@@ -31,7 +36,16 @@ function listReleases() {
 
 function promoted(release: Release) {
   if (!staged && !release.prerelease) moveLatest(release);
-  appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\nfull=' + !staged + '\n');
+  appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\npointers_updated=true\nfull=' + !staged + '\n');
+}
+
+async function servedRollout(manifest: Manifest) {
+  const root = new URL(`/opentv/desktop/${manifest.channel}/`, env.PUBLIC_ORIGIN || 'https://releases.open-design.ai');
+  const read = async (name: string) => {
+    const path = join(dir, 'live-' + name);
+    return await downloadPublic(new URL(name, root), path, true) === false ? undefined : readFileSync(path, 'utf8');
+  };
+  return liveRollout(manifest.version, { mac: await read('latest-mac.yml'), windows: await read('latest.yml') });
 }
 
 function summary(message: string) {
@@ -43,7 +57,14 @@ function json(value: unknown) {
   return JSON.stringify(value, null, 2) + '\n';
 }
 
+function showVersionedCopies(manifest: Manifest) {
+  for (const { sourceKey, compatKey, size } of compatPayloadPairs(manifest)) {
+    summary(`- Copy ${sourceKey} → ${compatKey} (immutable, ${size} bytes) and verify public HEAD`);
+  }
+}
+
 function showPlan(manifest: Manifest, { copies, feeds }: ReturnType<typeof channelObjects>, feedsOnly: boolean) {
+  if (process.argv[2] === 'prepare') showVersionedCopies(manifest);
   if (!feedsOnly) {
     summary(`### After public HEAD checks\n\n- ${latestKey(manifest)}\n` +
       copies.map(c => `- Copy ${c.source} → ${c.key} (${c.headers.cacheControl}, ${c.headers.contentDisposition})`).join('\n'));
@@ -51,6 +72,19 @@ function showPlan(manifest: Manifest, { copies, feeds }: ReturnType<typeof chann
   for (const feed of feeds) {
     summary(`#### ${feed.key} (${feed.headers.cacheControl})\n\n~~~yaml\n${feed.body}\n~~~`);
   }
+}
+
+function releaseCard(mirrorBase?: string) {
+  const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
+  const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
+  const rollbackFrom = env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined;
+  const card = buildCard(manifest, env.SYNCED === 'true', release.body, rollbackFrom, mirrorBase, env);
+  // Report only what this run did: dry runs preview the planned pointers, real
+  // runs need confirmed pointer changes. Backfills of older releases keep them.
+  const pointersChanged = dryRun ? env.LATEST_RELEASE !== 'false' : env.POINTERS_UPDATED === 'true';
+  return withReleaseFacts(card, {
+    rollout: percentage, actor: env.RELEASE_ACTOR, at: syncActionTime(dir), rollback: Boolean(rollbackFrom), pointersChanged,
+  });
 }
 
 switch (process.argv[2]) {
@@ -65,12 +99,18 @@ switch (process.argv[2]) {
       origin: env.PUBLIC_ORIGIN || undefined, feedsOnly, percentage,
       fromVersion: env.FROM_VERSION, minVersion: env.MIN_VERSION,
       rollbackTag: dryRun ? undefined : version => rollbackTag(version, listReleases()),
-      preflight(candidate) {
-        if (!dryRun) target = promotionTarget(candidate.tag, candidate.channel, staged);
+      preflight(candidate, promoting, sameVersion) {
+        if (dryRun) return;
+        target = promotionTarget(candidate.tag, candidate.channel, staged);
+        // A same-version withdrawal can also finish an interrupted publication.
+        if (promoting || (sameVersion && pendingPromotion(candidate, target.id, repo))) {
+          checkPromotion(candidate, target.id, repo);
+        }
       },
     }, dryRun ? undefined : r2Store(env.BUCKET!, env.ENDPOINT!));
     summary(`### ${dryRun ? 'Preview' : 'Updated'} ${manifest.channel} ${feedsOnly ? 'feeds' : 'rollback'} · ${previous} → ${manifest.version}`);
     if (target) {
+      recordSyncAction(dir);
       writeFileSync(snapshot, json(target));
       if (!feedsOnly) writeFileSync(join(dir, 'rollback-from'), previous);
       promoted(target);
@@ -85,6 +125,9 @@ switch (process.argv[2]) {
     versionOf(tag);
     const release: Release = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' }));
     if (release.tag_name !== tag) throw new Error('Release tag mismatch');
+    if (env.GITHUB_REF_TYPE === 'tag' && !dryRun && releaseTarget(tag).prerelease !== release.prerelease) {
+      throw new Error('Published channel does not match the release tag');
+    }
     inspectRelease(release, env.PUBLIC_ORIGIN || undefined);
     execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--dir', files], { stdio: 'inherit' });
     const manifest = await completeRelease(release, files, env.PUBLIC_ORIGIN || undefined);
@@ -96,12 +139,33 @@ switch (process.argv[2]) {
     if (recovered.length) summary('Recovered from R2: ' + recovered.map(f => f.name).join(', '));
     const latestRelease = isLatestRelease(manifest, listReleases());
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `latest_release=${latestRelease}\n`);
+    // Without a percentage, the newest stable release keeps what the public feeds already serve.
+    const live = requested === undefined && manifest.channel === 'stable' && latestRelease ? await servedRollout(manifest) : undefined;
+    percentage = startRollout({ requested, channel: manifest.channel, latestRelease, minVersion: env.MIN_VERSION, dir, live });
+    const defaulted = percentage !== requested;
+    staged = partial(percentage);
+    if (defaulted) {
+      summary(live == null
+        ? `Starting the stable rollout at ${stableStartPercentage}%. Pass staging_percentage=100 for a full rollout.`
+        : `Keeping the live rollout of ${tag} (${JSON.stringify(percentage ?? 100)}). Pass a percentage to change it.`);
+    }
     if (latestRelease) {
       const { copies, feeds } = channelObjects(manifest, files, percentage);
       if (manifest.channel === 'stable' && manifest.version !== '0.1.0') checkInstalledClients(manifest, files);
-      if (staged) promotionTarget(tag, manifest.channel, true);
+      if (staged) {
+        try {
+          promotionTarget(tag, manifest.channel, true);
+        } catch (error) {
+          if (!defaulted) throw error;
+          throw new Error(`Cannot stage ${tag} without an explicit percentage. If GitHub already serves it as Latest ` +
+            '(for example "Set as the latest release" was left checked), mark the previous stable release as Latest with ' +
+            '`gh release edit <previous-tag> --latest` and re-run release-sync.yml with this tag to start at 10%, ' +
+            'or re-run with staging_percentage=100 for a full rollout.', { cause: error });
+        }
+      }
       showPlan(manifest, { copies, feeds }, staged);
     } else {
+      showVersionedCopies(manifest);
       summary('Skipping channel pointers because GitHub has a newer release.');
     }
     summary('Keep every GitHub asset for existing clients.');
@@ -121,9 +185,12 @@ switch (process.argv[2]) {
     if (!['true', 'false'].includes(env.LATEST_RELEASE ?? '')) throw new Error('Missing latest release check');
     const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
     const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
-    const status = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage, env.MIN_VERSION);
+    const { status, pointersUpdated } = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true',
+      percentage, env.MIN_VERSION, promoting => checkPromotion(manifest, release.id, repo, undefined, promoting),
+      () => pendingPromotion(manifest, release.id, repo));
+    recordSyncAction(dir);
     summary(`R2 synchronized. ${status}.`);
-    if (status.startsWith('Kept')) appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\nfull=false\n');
+    if (!pointersUpdated) appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\npointers_updated=false\nfull=false\n');
     else promoted(release);
     break;
   }
@@ -136,19 +203,19 @@ switch (process.argv[2]) {
     break;
   }
   case 'card': {
-    const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
-    const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
-    const payload = json(buildCard(manifest, env.SYNCED === 'true', release.body, env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined));
+    const payload = json(releaseCard());
     writeFileSync(card, payload);
     summary('### Feishu card\n\n```json\n' + payload + '```');
     break;
   }
   case 'notify': {
-    if (dryRun || staged || env.FULL !== 'true' || env.NOTIFY_ENABLED !== 'true' || !env.WEBHOOK) {
+    // Staged starts are announced too. Backfills that keep the channel pointers stay silent.
+    if (dryRun || env.POINTERS_UPDATED !== 'true' || env.NOTIFY_ENABLED !== 'true' || !env.WEBHOOK) {
       summary('Feishu delivery skipped — dry run, notifications disabled or webhook missing.');
       break;
     }
-    await send(JSON.parse(readFileSync(card, 'utf8')), env.WEBHOOK, env.SIGNING_SECRET);
+    // Keep private links out of the public preview artifact and job summary.
+    await send(releaseCard(env.OPENTV_MIRROR_URL), env.WEBHOOK, env.SIGNING_SECRET);
     summary('Feishu card sent.');
     break;
   }

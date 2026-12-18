@@ -933,6 +933,26 @@ export function agentSupportsOpenTvTools(agent: Pick<LocalAgentInfo, 'id' | 'sup
   return Boolean(agent.supportsMcp || agent.acpArgs !== undefined || agent.acpBin);
 }
 
+export function getLocalAgentProbeState(
+  agent: Pick<LocalAgentInfo, 'id' | 'installed' | 'auth' | 'checkedAt' | 'connectedAt' | 'discoveryError' | 'probeState' | 'models' | 'modelItems'>,
+): 'not_installed' | 'unchecked' | 'ready' | 'auth_required' | 'failed' {
+  if (agent.id === 'opentv-native') return 'ready';
+  if (!agent.installed) return 'not_installed';
+  if (agent.probeState) return agent.probeState;
+  if (agent.discoveryError) return 'failed';
+  if (agent.auth === 'missing') return 'auth_required';
+  if (
+    agent.checkedAt ||
+    agent.connectedAt ||
+    agent.auth === 'ready' ||
+    agent.modelItems?.some((m) => m.source !== 'alias') ||
+    agent.models?.some((m) => m && m !== 'default')
+  ) {
+    return 'ready';
+  }
+  return 'unchecked';
+}
+
 export function pickPreferredLocalAgent(
   agents: readonly LocalAgentInfo[],
   explicitDefault?: { agentId: string } | null,
@@ -943,12 +963,12 @@ export function pickPreferredLocalAgent(
   }
   const runnable = agents.filter((a) => a.installed && a.auth !== 'missing');
   if (!runnable.length) return null;
-  const verified = runnable.filter(
-    (a) => !a.discoveryError && (Boolean(a.connectedAt) || a.auth === 'ready' || (a.modelItems?.length ?? a.models.length) > 0),
-  );
-  if (verified.length > 0) {
-    return verified.find((a) => a.auth === 'ready') ?? verified[0];
+  const ready = runnable.filter((a) => getLocalAgentProbeState(a) === 'ready');
+  if (ready.length > 0) {
+    return ready.find((a) => a.auth === 'ready') ?? ready[0];
   }
+  const unchecked = runnable.filter((a) => getLocalAgentProbeState(a) === 'unchecked');
+  if (unchecked.length > 0) return unchecked[0];
   return runnable.find((a) => !a.discoveryError) ?? runnable[0];
 }
 

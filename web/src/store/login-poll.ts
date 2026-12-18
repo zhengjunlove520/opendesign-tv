@@ -1,19 +1,21 @@
+import { LOGIN_TIMEOUT_MS } from '../../../shared/account-login.ts';
+
 // Keep one timer and at most one status request per browser authorization.
-export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, win = window, doc = document, onStop?: () => void) {
-  const deadline = Date.now() + 180_000;
+export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, win = window, doc = document, onStop?: (expired: boolean) => void) {
+  const deadline = Date.now() + LOGIN_TIMEOUT_MS;
   let stopped = false;
   let checking = false;
   let accountUpdated = false;
   let recheckRequested = false;
   let timer: number;
 
-  function stop() {
+  function stop(expired = false) {
     if (stopped) return;
     stopped = true;
     win.clearTimeout(timer);
     win.removeEventListener('focus', poll);
     doc.removeEventListener('visibilitychange', onVisibility);
-    onStop?.();
+    onStop?.(expired);
   }
 
   function onVisibility() {
@@ -27,7 +29,7 @@ export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, 
       return;
     }
     win.clearTimeout(timer);
-    if (Date.now() >= deadline) return stop();
+    if (Date.now() >= deadline) return stop(true);
     checking = true;
     try {
       // The server already verified and cached the account before sending SSE.
@@ -64,6 +66,7 @@ export interface BrowserLoginPollCheck<TStatus extends { signedIn?: boolean; log
   getAccountRequest: () => number;
   isSignedIn: () => boolean;
   fetchStatus: () => Promise<TStatus | null>;
+  onPending?: (status: TStatus) => void;
   onIncomplete?: (status: TStatus) => void;
   onSignedIn: (status: TStatus) => Promise<void> | void;
 }
@@ -81,7 +84,10 @@ export async function checkBrowserLoginOnce<TStatus extends { signedIn?: boolean
   if (pollReq !== params.getAccountRequest()) return false;
   if (!status) return false;
   if (!status.signedIn) {
-    if (status.loginPending && !status.error) return false;
+    if (status.loginPending && !status.error) {
+      params.onPending?.(status);
+      return false;
+    }
     params.onIncomplete?.(status);
     return true;
   }

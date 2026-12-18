@@ -124,10 +124,20 @@ test('recurring performers keep a portrait across renders, even after locations 
   const { analysis } = await service.analyzeReference({ storyText: '船长对旅客点点头，旅客回过头招手让家人跟上。' });
   const args = { analysisId: analysis.id, targetStyle: LIVE_ACTION_STYLE };
   await assert.rejects(service.draftScript({ ...args, videoModelMode: 'fixed' }), /先指定视频模型/);
+  const planned = await service.buildWorkflow({ ...args, videoModelMode: 'auto', videoModel: long.id });
+  assert.equal(planned.videoModel, wan.id);
+  assert.ok(!planned.directVideo);
   const draft = await service.draftScript({ ...args, videoModelMode: 'auto' });
   assert.equal(draft.videoModelMode, 'auto');
   await assert.rejects(service.buildWorkflow({ analysisId: analysis.id, draft,
     videoModelMode: 'fixed', videoModel: 'missing' }), /视频模型当前不可用/);
+  await assert.rejects(service.buildWorkflow({ ...args, draft, videoModelMode: 'auto', videoModel: long.id }),
+    { code: 'PORTRAIT_INPUT_REVIEW' });
+  const pinned = await service.buildWorkflow({ ...args, draft, videoModelMode: 'fixed', videoModel: long.id });
+  assert.equal(pinned.videoModel, long.id);
+  assert.ok(!pinned.directVideo);
+  const directPlan = await service.buildWorkflow({ ...args, draft, videoModelMode: 'auto', directVideo: true, videoModel: long.id });
+  assert.equal(directPlan.videoModel, long.id);
   const wf = await service.buildWorkflow({ analysisId: analysis.id, draft });
   assert.equal(wf.videoModelMode, 'auto');
   const canvas = await store.getCanvas(wf.projectId, wf.canvasId);

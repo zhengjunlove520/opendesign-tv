@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { ProviderConfig } from '../../shared/types.ts';
+import { MissingProviderCredentialsError } from './errors.ts';
+import type { ModelCatalogWarning, ProviderConfig } from '../../shared/types.ts';
 import { API_ENV } from '../../shared/api-environment.ts';
 
 export type SecretBox = (operation: 'seal' | 'open', data: string) => Promise<string>;
@@ -7,7 +8,10 @@ export type SecretBox = (operation: 'seal' | 'open', data: string) => Promise<st
 export class KeychainUnavailableError extends Error {
   readonly code = 'KEYCHAIN_UNAVAILABLE';
   constructor() {
-    super('Cannot access protected credentials. Unlock the system keychain or enable GNOME Keyring or KWallet on Linux, then retry.');
+    super('Cannot access protected credentials. ' + (process.platform === 'win32'
+      ? 'Sign back in to Windows with the same user account and retry.'
+      : process.platform === 'darwin' ? 'Unlock your login keychain in Keychain Access and retry.'
+      : 'Unlock your keyring or enable GNOME Keyring or KWallet and retry.'));
   }
 }
 
@@ -51,6 +55,18 @@ export async function sealVerified(box: SecretBox, value: string) {
   throw new KeychainUnavailableError();
 }
 
+// The private bridge intentionally hides native errors. Only treat a failed read
+// as record-specific if a fresh round trip succeeds through the same bridge.
+export async function openCredential<T>(box: SecretBox, ciphertext: string, scope: string) {
+  try {
+    const decoded = JSON.parse(await box('open', ciphertext));
+    return decoded?.scope === scope ? decoded as T : null;
+  } catch {
+    await sealVerified(box, scope);
+    return null;
+  }
+}
+
 type StoredProvider = ProviderConfig & { encryptedApiKey?: string };
 
 export function hasEncryptedKey(provider?: StoredProvider) {
@@ -68,23 +84,42 @@ export async function sealProvider(provider: StoredProvider, box: SecretBox): Pr
   return { ...rest, encryptedApiKey };
 }
 
-export async function openProvider(provider: StoredProvider, box?: SecretBox): Promise<ProviderConfig> {
+export async function openProvider(provider: StoredProvider, box?: SecretBox, allowPartial = false): Promise<ProviderConfig> {
   if (!hasEncryptedKey(provider)) return provider;
   const { encryptedApiKey, ...rest } = provider;
   if (!box) return rest; // CLI can use environment keys but never sees ciphertext as an API key.
   let decoded;
   try {
-    decoded = JSON.parse(await box('open', encryptedApiKey!));
-  } catch {
-    throw new KeychainUnavailableError();
+    decoded = await openCredential<{ apiKey: string }>(box, encryptedApiKey!, scope(provider));
+  } catch (error) {
+    if (!allowPartial || !(error instanceof KeychainUnavailableError)) throw error;
+    return lockedProvider(provider);
   }
-  if (decoded?.scope !== scope(provider) || typeof decoded.apiKey !== 'string') {
-    throw new Error('Protected provider credentials do not match this endpoint.');
+  if (typeof decoded?.apiKey !== 'string' || !decoded.apiKey.trim()) {
+    return lockedProvider(provider, 'API_KEY_UNREADABLE');
   }
   return { ...rest, apiKey: decoded.apiKey };
 }
 
-export function lockedProvider({ apiKey, encryptedApiKey, ...rest }: StoredProvider): ProviderConfig {
+export function lockedProvider({ apiKey, encryptedApiKey, ...rest }: StoredProvider,
+  credentialError: ProviderConfig['credentialError'] = 'KEYCHAIN_UNAVAILABLE'): ProviderConfig {
   // Never fall back to a keyless endpoint or a different environment credential.
-  return { ...rest, enabled: false, credentialError: 'KEYCHAIN_UNAVAILABLE' };
+  return { ...rest, enabled: false, credentialError };
+}
+
+export function unreadableKeyMessage(id: string) {
+  return `Cannot read the saved key for "${id}". Re-enter its API Key in Settings.`;
+}
+
+export function checkSavedKey(providers: ProviderConfig[], id?: string) {
+  if (id && providers.find(p => p.id === id)?.credentialError === 'API_KEY_UNREADABLE') {
+    throw new MissingProviderCredentialsError(unreadableKeyMessage(id));
+  }
+}
+
+export function credentialWarnings(providers: ProviderConfig[]): ModelCatalogWarning[] {
+  return providers.flatMap(({ id, credentialError: code }) => code ? [{
+    providerId: id, code,
+    message: code === 'API_KEY_UNREADABLE' ? unreadableKeyMessage(id) : new KeychainUnavailableError().message,
+  }] : []);
 }

@@ -1,3 +1,5 @@
+import { subtitleInk } from '@shared/editor-subtitle';
+import { useStore, type StoreApi } from 'zustand';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -23,19 +25,15 @@ import {
   getPreviewCssFilter,
   parseAspectNumeric,
   resolveTimelineClipMediaCandidates,
-  type SubtitleStyleKind,
 } from './timelineUtils';
 
 export interface EditorPreviewMonitorProps {
   timeline: EditorTimelineState;
   projectId: string | null;
-  playheadSec: number;
+  playhead: StoreApi<number>;
   playing: boolean;
   muted: boolean;
   isZh: boolean;
-  subtitleStyles?: Record<string, SubtitleStyleKind>;
-  defaultSubtitleStyle?: SubtitleStyleKind;
-  onPlayheadChange: (nextSec: number) => void;
   onPlayingChange: (playing: boolean) => void;
   onToggleMute: () => void;
   onResolveClipSourceDuration?: (clipId: string, durationSec: number) => void;
@@ -92,13 +90,10 @@ function getTransitionLayerStyle(
 export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   timeline,
   projectId,
-  playheadSec,
+  playhead,
   playing,
   muted,
   isZh,
-  subtitleStyles,
-  defaultSubtitleStyle = 'classic',
-  onPlayheadChange,
   onPlayingChange,
   onToggleMute,
   onResolveClipSourceDuration,
@@ -107,10 +102,9 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   const activeVideoRef = useRef<HTMLVideoElement | null>(null);
   const outgoingVideoRef = useRef<HTMLVideoElement | null>(null);
   const audioRefsMap = useRef<Map<string, HTMLAudioElement>>(new Map());
-  const playheadRef = useRef(playheadSec);
+  const playheadSec = useStore(playhead);
   const playingRef = useRef(playing);
   const autoplayMutedRef = useRef(false);
-  const onPlayheadRef = useRef(onPlayheadChange);
   const onPlayingRef = useRef(onPlayingChange);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mediaFailState, setMediaFailState] = useState<{ key: string; count: number }>({
@@ -118,9 +112,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
     count: 0,
   });
 
-  playheadRef.current = playheadSec;
   playingRef.current = playing;
-  onPlayheadRef.current = onPlayheadChange;
   onPlayingRef.current = onPlayingChange;
 
   const actualEnd = useMemo(() => computeActualContentEndSec(timeline), [timeline]);
@@ -153,20 +145,19 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
     const tick = (now: number) => {
       const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
-      const next = playheadRef.current + dt;
+      const next = playhead.getState() + dt;
       if (next >= totalDuration) {
-        onPlayheadRef.current(totalDuration);
+        playhead.setState(totalDuration);
         onPlayingRef.current(false);
         return;
       }
-      playheadRef.current = next;
-      onPlayheadRef.current(next);
+      playhead.setState(next);
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, totalDuration]);
+  }, [playhead, playing, totalDuration]);
 
   // Sync active video element
   const activeClip = snapshot.video.activeClip;
@@ -395,7 +386,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
                       const el = e.currentTarget;
                       const targetTime = computeClipTargetTime(
                         activeClip,
-                        playheadRef.current,
+                        playhead.getState(),
                         el.duration,
                       );
                       if (Math.abs(el.currentTime - targetTime) > SEEK_EPSILON_SEC) {
@@ -474,9 +465,15 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             )}
 
             {snapshot.subtitles.length > 0 && (
-              <div className="otv-ve-subtitle-overlay" aria-live="polite">
+              <div className="otv-ve-subtitle-overlay" aria-live="polite" style={{
+                '--caption-white': subtitleInk.white,
+                '--caption-black': subtitleInk.black,
+                '--caption-classic-bar': subtitleInk.classicBar,
+                '--caption-vivid-bar': subtitleInk.vividBar,
+                '--caption-yellow': subtitleInk.yellow,
+              } as React.CSSProperties}>
                 {snapshot.subtitles.map((sub) => {
-                  const styleKind = subtitleStyles?.[sub.id] ?? defaultSubtitleStyle;
+                  const styleKind = sub.style ?? timeline.defaultSubtitleStyle ?? 'classic';
                   return (
                     <div
                       key={sub.id}
@@ -530,7 +527,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             icon={<RiSkipBackLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
-              onPlayheadChange(0);
+              playhead.setState(0);
             }}
           />
           <IconButton
@@ -542,7 +539,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             icon={<RiArrowLeftSLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
-              onPlayheadChange(Math.max(0, Number((playheadSec - 0.1).toFixed(2))));
+              playhead.setState(Math.max(0, Number((playheadSec - 0.1).toFixed(2))));
             }}
           />
           <Button
@@ -556,7 +553,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             onClick={() => {
               if (totalDuration <= 0) return;
               if (!playing && playheadSec >= totalDuration - 0.05) {
-                onPlayheadChange(0);
+                playhead.setState(0);
               }
               onPlayingChange(!playing);
             }}
@@ -572,7 +569,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             icon={<RiArrowRightSLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
-              onPlayheadChange(Math.min(totalDuration, Number((playheadSec + 0.1).toFixed(2))));
+              playhead.setState(Math.min(totalDuration, Number((playheadSec + 0.1).toFixed(2))));
             }}
           />
           <IconButton
@@ -584,7 +581,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             icon={<RiSkipForwardLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
-              onPlayheadChange(totalDuration);
+              playhead.setState(totalDuration);
             }}
           />
         </div>

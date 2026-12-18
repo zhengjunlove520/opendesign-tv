@@ -373,9 +373,9 @@
 
 .otv-tpl-workflow-note {
   margin: 0;
-  font-size: var(--od-text-sm);
-  line-height: 1.55;
-  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  line-height: 1.5;
+  color: var(--otv-text-3);
 }
 
 .otv-tpl-beats-grid {
@@ -450,15 +450,34 @@
   justify-content: flex-end;
 }
 
+.otv-tpl-inspector-slot {
+  position: relative;
+  min-width: 0;
+}
+
 .otv-tpl-inspector {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-16);
+  gap: var(--od-space-12);
   padding: var(--od-space-20);
   border-radius: var(--otv-radius-md);
   background: var(--otv-inset);
   border: 1px solid var(--otv-border-subtle);
   min-width: 0;
+  overflow: hidden;
+}
+
+.otv-tpl-inspector-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-14);
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: var(--od-space-2);
 }
 
 .otv-tpl-pills {
@@ -516,12 +535,12 @@
 }
 
 .otv-tpl-desc {
-  margin: calc(-1 * var(--od-space-8)) 0 0;
+  margin: calc(-1 * var(--od-space-6)) 0 0;
   font-size: var(--od-text-sm);
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--otv-text-2);
   display: -webkit-box;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -561,12 +580,15 @@
   display: flex;
   flex-direction: column;
   gap: var(--od-space-8);
-  margin-top: auto;
+  flex-shrink: 0;
+  padding-top: var(--od-space-4);
 }
 
 .otv-tpl-cta-primary {
   flex: 1 1 auto;
   min-width: 0;
+  white-space: nowrap;
+  padding-inline: var(--od-space-14);
   justify-content: center;
   gap: var(--od-space-6);
 }
@@ -577,17 +599,11 @@
   gap: var(--od-space-8);
 }
 
-.otv-tpl-cta-secondary {
-  width: 100%;
-  justify-content: center;
-  gap: var(--od-space-6);
-}
-
 .otv-tpl-icon-link {
   flex-shrink: 0;
+  aspect-ratio: 1;
   text-decoration: none;
   padding: 0;
-  width: var(--od-control);
   justify-content: center;
 }
 
@@ -632,6 +648,18 @@
   border: 1px solid var(--otv-border-subtle);
   font-size: var(--od-text-xs);
   color: var(--otv-text-2);
+}
+
+.otv-tpl-chip-toggle {
+  height: auto;
+  color: var(--otv-text-1);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.otv-tpl-chip-toggle:hover {
+  background: var(--otv-hover);
+  border-color: var(--otv-border);
 }
 
 .otv-tpl-slots {
@@ -776,6 +804,13 @@
 
   .otv-tpl-inspector {
     position: static;
+    overflow: visible;
+  }
+
+  .otv-tpl-inspector-scroll {
+    flex: none;
+    overflow: visible;
+    padding-right: 0;
   }
 
   .otv-tpl-related-grid,

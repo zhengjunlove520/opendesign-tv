@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { readFile } from 'node:fs/promises';
 import type { AssetItem, CanvasDocument, ProjectMetadata } from '../../shared/types.ts';
 
@@ -26,7 +27,7 @@ function migrateProjectFile(kind: keyof ProjectFiles, data: Record<string, unkno
   }
   if (version > PROJECT_SCHEMA_VERSION) {
     throw new ProjectSchemaError(
-      '该项目由更新版本的 OpenDesign TV 创建，请升级后打开。This project was created with a newer version of OpenDesign TV. Please upgrade before opening it.',
+      `该项目由更新版本的 ${BRAND.displayName} 创建，请升级后打开。This project was created with a newer version of ${BRAND.displayName}. Please upgrade before opening it.`,
     );
   }
   while (version < PROJECT_SCHEMA_VERSION) {

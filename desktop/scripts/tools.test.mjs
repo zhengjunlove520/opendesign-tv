@@ -1,3 +1,4 @@
+import './task-activity.test.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -71,3 +72,38 @@ test('probes once per binary, bounds OpenH264 bitrate and retries failed probes'
     await fixture(second, 'libx264');
     assert.equal((await probe(second))[1], 'libx264');
   });
+
+test('final payload gates include the updater ZIP and ASAR and report resource changes before failure', async t => {
+  const { checkPackage } = await import('./check-package.mjs');
+  const { limits } = await import('./budgets.cjs');
+  for (const [platform, folder, artifacts] of [
+    ['darwin', 'mac-arm64/Example App.app/Contents/Resources', ['.dmg', '.zip']],
+    ['win32', 'win-unpacked/resources', ['-setup.exe']],
+    ['linux', 'linux-unpacked/resources', ['.AppImage']],
+  ]) {
+    const root = await temporaryDir(t);
+    const resources = path.join(root, folder);
+    const summary = path.join(root, 'summary');
+    const asset = path.join(resources, 'app-server/new payload');
+    await mkdir(path.dirname(asset), { recursive: true });
+    await writeFile(asset, 'added');
+    const asar = path.join(resources, 'app.asar');
+    await writeFile(asar, 'asar');
+    const check = () => checkPackage(root, platform, summary, { 'app-server/old': 6 });
+    await assert.rejects(check(), /Missing/);
+    for (const suffix of artifacts) await writeFile(path.join(root, 'Example App' + suffix), 'package');
+    await check();
+    const { readFile, truncate } = await import('node:fs/promises');
+    const text = await readFile(summary, 'utf8');
+    assert.match(text, /new payload.*\+5/);
+    assert.match(text, /old.*-6/);
+    for (const [file, key] of [[asar, 'asar'], ...artifacts.map((ext, i) =>
+      [path.join(root, 'Example App' + ext), i ? 'zip' : { darwin: 'dmg', win32: 'nsis', linux: 'appImage' }[platform]])]) {
+      assert.ok(limits[key] > 0);
+      await truncate(file, limits[key] + 1);
+      await assert.rejects(check(), new RegExp(key));
+      assert.ok((await readFile(summary, 'utf8')).includes(String(limits[key] + 1)));
+      await truncate(file, 1);
+    }
+  }
+});

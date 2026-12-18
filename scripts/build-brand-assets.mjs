@@ -1,3 +1,4 @@
+import { BRAND, BRAND_HOST } from '../shared/brand.ts';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -94,8 +95,8 @@ async function fileToDataUri(filePath, mime) {
 function buildOgHtml({ locale, canvasPreviewUri, neonThumbUri, changanThumbUri }) {
   const isZh = locale === 'zh';
   const badgeText = isZh
-    ? 'Higgsfield &amp; LibTV 开源替代 · opendesign.tv'
-    : 'Open-Source Higgsfield &amp; LibTV Alternative · opendesign.tv';
+    ? `Higgsfield &amp; LibTV 开源替代 · ${BRAND_HOST}`
+    : `Open-Source Higgsfield &amp; LibTV Alternative · ${BRAND_HOST}`;
   const headline = isZh
     ? '让推理 Agent 导演每一帧<br><span class="accent">1/10 成本</span>做出生产级短剧与漫剧'
     : 'Code-to-Everything AI Video Studio<br><span class="accent">1/10-Cost</span> Short Dramas &amp; Motion Comics';
@@ -476,7 +477,7 @@ async function main() {
     );
     await page.screenshot({ path: path.join(PUBLIC_DIR, 'og-image-en.png') });
 
-    console.log('Generated OpenDesign TV icons & OG cards in web/public/ and desktop/build/.');
+    console.log(`Generated ${BRAND.displayName} icons & OG cards in web/public/ and desktop/build/.`);
   } finally {
     await browser.close();
   }

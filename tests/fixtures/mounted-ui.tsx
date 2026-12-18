@@ -7,6 +7,7 @@ import { ReactFlowProvider } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import '@/styles/tokens.css';
 import '@/styles/global.css';
+import '@/styles/toast.css';
 import '@/components/canvas/workspace-panels.css';
 import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TemplateQuickEdit } from '@/components/canvas/TemplateQuickEdit';

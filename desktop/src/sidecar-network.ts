@@ -1,61 +1,9 @@
+import { BRAND } from '../../shared/brand.ts';
+import { randomUUID } from 'node:crypto';
+import type { ChildProcess } from 'node:child_process';
 import http from 'node:http';
-import { endpoints } from '../../shared/api-environment.ts';
-import { mergeProxyAwareEnv, proxyUrl, resolveSystemProxyEnv } from './proxy-env.ts';
-
-export type ResolveProxy = (url: string) => Promise<string>;
-
-// A PAC decision is a startup snapshot for the active API environment. Never
-// download or evaluate scripts here. Electron returns an ordered fallback list.
-async function resolveRoute(url: string, resolveProxy: ResolveProxy, timeoutMs: number) {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const result = await Promise.race([
-      resolveProxy(url),
-      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs); }),
-    ]);
-    if (!result) return undefined;
-    for (const entry of result.split(';').map(part => part.trim())) {
-      if (/^DIRECT$/i.test(entry)) return null;
-      const match = entry.match(/^(PROXY|HTTP|HTTPS)\s+(\S+)$/i);
-      if (match) {
-        const proxy = proxyUrl(match[2], match[1].toUpperCase() === 'HTTPS' ? 'https' : 'http');
-        if (proxy) return proxy;
-      }
-    }
-    return null;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function sidecarNetworkEnv(
-  env: NodeJS.ProcessEnv,
-  resolveProxy?: ResolveProxy,
-  readSystem = resolveSystemProxyEnv,
-  timeoutMs = 2000,
-): Promise<NodeJS.ProcessEnv> {
-  let system: NodeJS.ProcessEnv = {};
-  if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
-    const [fixed, httpRoute, httpsRoute] = await Promise.all([
-      readSystem(),
-      resolveProxy && resolveRoute(endpoints.api.replace(/^https:/, 'http:'), resolveProxy, timeoutMs),
-      resolveProxy && resolveRoute(endpoints.api, resolveProxy, timeoutMs),
-    ]);
-    system = { ...fixed };
-    // DIRECT wins over stale manual settings. Only a timeout or error falls
-    // back to the OS settings. Undici also uses HTTP_PROXY for HTTPS when
-    // HTTPS_PROXY is absent, so don't export an HTTP-only route over DIRECT.
-    if (httpRoute !== undefined) system.HTTP_PROXY = httpRoute ?? undefined;
-    if (httpsRoute !== undefined) system.HTTPS_PROXY = httpsRoute ?? undefined;
-    if (httpsRoute === null) delete system.HTTP_PROXY;
-  }
-  const merged = mergeProxyAwareEnv(process.platform, system, env);
-  merged.NODE_USE_ENV_PROXY ??= '1';
-  merged.NODE_USE_SYSTEM_CA = env.OPENTV_NO_SYSTEM_CA === '1' ? '0' : env.NODE_USE_SYSTEM_CA ?? '1';
-  return merged;
-}
+import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 
 // The parent may itself have started with NODE_USE_ENV_PROXY and no bypass.
 // A one-off agent keeps managed health checks off its global proxy dispatcher.
@@ -99,6 +47,81 @@ export async function checkServerHealth(origin: string, pid?: number): Promise<b
       }).on('error', reject);
     });
   } catch {
+    // fail-open: report an unreachable server as unavailable.
     return false;
   }
+}
+
+const HEALTH_POLL_INTERVALS_MS = [40, 80, 120, 180, 250] as const;
+
+// An external development API has no parent IPC channel.
+export async function waitForDevServer(origin: string, signal?: AbortSignal) {
+  const timeoutMs = 45_000;
+  const deadline = Date.now() + timeoutMs;
+  let attempt = 0;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    if (await checkServerHealth(origin)) return;
+    const waitMs = HEALTH_POLL_INTERVALS_MS[Math.min(attempt, HEALTH_POLL_INTERVALS_MS.length - 1)]!;
+    attempt += 1;
+    await new Promise(resolve => setTimeout(resolve, waitMs));
+  }
+
+  throw new Error(`${BRAND.displayName} backend did not become ready within ${Math.round(timeoutMs / 1000)}s.`);
+}
+
+export function readSidecarRss(child: ChildProcess | null): Promise<number | undefined> {
+  if (!child?.connected) return Promise.resolve(undefined);
+  return new Promise(resolve => {
+    const finish = (rss?: number) => {
+      clearTimeout(timer);
+      child.off('message', message);
+      resolve(rss);
+    };
+    const message = (value: unknown) => {
+      if (value && typeof value === 'object' && 'type' in value && value.type === 'opentv:rss' &&
+          'rss' in value && typeof value.rss === 'number' && Number.isSafeInteger(value.rss) && value.rss > 0) {
+        finish(value.rss);
+      }
+    };
+    const timer = setTimeout(finish, 1500);
+    child.on('message', message);
+    try {
+      child.send('opentv:rss', error => { if (error) finish(); });
+    } catch { finish(); }
+  });
+}
+
+export function sidecarArchive(child: ChildProcess | null, client?: unknown): Promise<Buffer | undefined> {
+  if (!child?.connected) return Promise.resolve(undefined);
+  return new Promise(resolve => {
+    const id = randomUUID();
+    const timer = setTimeout(done, 3500);
+    function done(data?: Buffer) {
+      clearTimeout(timer);
+      child!.off('message', receive);
+      child!.off('exit', exited);
+      resolve(data);
+    }
+    function exited() { done(); }
+    function receive(value: unknown) {
+      const reply = value as { type?: string; id?: string; data?: string };
+      if (reply?.type !== 'archive' || reply.id !== id) return;
+      done(typeof reply.data === 'string' && reply.data.length < 3_000_000 ? Buffer.from(reply.data, 'base64') : undefined);
+    }
+    child.on('message', receive);
+    child.once('exit', exited);
+    try { child.send({ type: 'diagnostics', id, client }, error => { if (error) done(); }); }
+    catch { done(); }
+  });
+}
+
+export function forwardLogs(stream: Readable, prefix: string) {
+  // Read whole lines so a credential split across two pipe chunks is still masked.
+  createInterface({ input: stream, crlfDelay: Infinity }).on('line', line => {
+    const safe = line
+      .replace(/(\bBearer\s+|["']?(?:api[_-]?key|controlKey|runtimeKey|access_token|refresh_token)["']?\s*[:=]\s*["']?)[^\s"']+/gi, '$1[redacted]')
+      .replace(/\b(?:sk-|eyJ|AIza|fal_|amr_|vela_)[\w./+=:-]+/g, '[redacted]');
+    process.stderr.write(prefix + safe + '\n');
+  });
 }

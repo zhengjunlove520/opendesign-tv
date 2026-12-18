@@ -1,12 +1,17 @@
+import { stageMacLocalizations } from './mac-localizations.mjs';
+import { resourceDeliveryOrigin } from '@powerformer/prism-client/contract';
+import { testEndpointDefine } from '../../shared/test-endpoints.ts';
 import assert from 'node:assert/strict';
 import { endpoints } from '../src/sentry.ts';
 import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
-import { updateChannel } from './update-channel.mjs';
+import { buildWindowsTools } from './windows-tools.mjs';
+import { signedConfigChannel, updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
 import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
-import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mainBrand } from './main-brand.mjs';
+import { access, chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -25,7 +30,7 @@ const apiEnv = process.env.OPENTV_API_ENV || 'prod';
 if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
 const candidate = apiEnv === 'test';
 // A switchable test binary stays on test even after switching its account to prod.
-const channel = candidate ? 'test' : 'stable';
+const channel = signedConfigChannel(process.env);
 const rootSpki = roots[channel];
 if (rootSpki !== null) {
   const key = createPublicKey({ key: Buffer.from(rootSpki, 'base64'), format: 'der', type: 'spki' });
@@ -37,18 +42,39 @@ const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
 const common = { charset: 'utf8', sourcemap: 'external', platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
+const testDefines = testEndpointDefine(process.env);
 const desktopDefines = {
-  ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+  ...environment.define, ...testDefines, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
   __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)),
   __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
 };
+const banner = { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" };
+// Keep function names in application stack traces. The lazy diagnostics ZIP
+// has its own third-party bundle and does not need name preservation.
+const zipEntry = 'dist/diagnosticsZip.mjs';
+await build({
+  ...common, banner, minifyIdentifiers: true, format: 'esm',
+  entryPoints: ['jszip'], outfile: zipEntry,
+  alias: { 'readable-stream': 'node:stream' },
+});
 const mainBuild = await build({
   ...common,
+  plugins: [mainBrand, {
+    name: 'diagnostics-zip',
+    setup(builder) {
+      builder.onResolve({ filter: /^jszip$/ }, () => ({ path: './diagnosticsZip.mjs', external: true }));
+    },
+  }],
+  // Use yaml's ESM distribution so the lazy Windows publisher check can
+  // discard unused exports instead of bundling the entire CommonJS entry.
+  alias: {
+    yaml: fileURLToPath(new URL('./browser/index.js', import.meta.resolve('yaml/package.json'))),
+  },
   minifyIdentifiers: true,
   keepNames: true,
   metafile: true,
   ...environment,
-  define: { ...desktopDefines, __OPENTV_SENTRY_DSN__: JSON.stringify(publicDsn) },
+  define: { ...desktopDefines, __OPENTV_MAIN_PROCESS__: 'true', __OPENTV_SENTRY_DSN__: JSON.stringify(publicDsn) },
   entryPoints: { main: 'src/bootstrap.ts' },
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },
@@ -56,10 +82,12 @@ const mainBuild = await build({
   splitting: true,
   // The Windows updater's YAML parser requires Node builtins. Give each ESM
   // chunk a module-local require, including lazy imports, never the preload.
-  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  banner,
   external: ['electron', 'electron-updater'],
 });
-// Execute the emitted module. Source tests alone miss CommonJS interop errors
+assert.ok(!Object.hasOwn(mainBuild.metafile.inputs, '../shared/brand.json'),
+  'Main must use the projected brand constants, including through shared modules');
+// Execute the emitted module. Source tests alone miss interop errors
 // in split ESM chunks that would break NSIS update checks at runtime.
 const publisher = Object.entries(mainBuild.metafile.outputs)
   .find(([, output]) => output.entryPoint === 'src/updatePublisher.ts')?.[0];
@@ -67,6 +95,14 @@ if (!publisher) throw new Error('Missing Windows publisher verification module')
 const { verifyUpdatePublisher } = await import(pathToFileURL(publisher).href);
 verifyUpdatePublisher('publisherName: [Example]');
 assert.throws(() => verifyUpdatePublisher('publisherName: []'), /signing publisher/);
+
+assert.ok(Object.values(mainBuild.metafile.outputs).some(output => output.imports.some(dep =>
+  dep.kind === 'dynamic-import' && dep.external && dep.path === './diagnosticsZip.mjs')), 'Missing lazy diagnostics ZIP module');
+const { default: JSZip } = await import(pathToFileURL(zipEntry).href);
+const zip = new JSZip().file('manifest.json', '{"ok":true}');
+const archive = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+const restored = await JSZip.loadAsync(archive);
+assert.equal(await restored.file('manifest.json').async('string'), '{"ok":true}');
 
 await build({
   ...common,
@@ -76,12 +112,44 @@ await build({
   format: 'cjs',
   external: ['electron'],
 });
+// The migration worker has its own Node context and never imports Electron.
+await build({
+  ...common, minifyIdentifiers: true, keepNames: true,
+  entryPoints: ['src/renderer-storage-worker.ts'],
+  outfile: 'dist/renderer-storage-worker.cjs',
+  format: 'cjs',
+});
+// The floating permission guide gets its own preload with only its actions.
+await build({
+  ...common,
+  entryPoints: ['src/permissionGuidePreload.ts'],
+  outfile: 'dist/permission-guide-preload.cjs',
+  format: 'cjs',
+  external: ['electron'],
+});
 
 // Bundle the server, MCP and offline packaging probe with shared chunks
 // outside the asar so Electron's Node runtime needs no install at first run.
 const { metafile } = await build({
   ...common,
   metafile: true,
+  // The SDK embeds its own dev and internal CDN origins. Replace only those
+  // literals in the dependency, keeping the production public CDN untouched.
+  plugins: [{
+    name: 'prism-origins',
+    setup(builder) {
+      const { prism } = JSON.parse(testDefines.__OPENTV_TEST_ENDPOINTS__);
+      const dev = resourceDeliveryOrigin('dev');
+      const internal = resourceDeliveryOrigin('prod', 'internal');
+      if ([dev, internal].includes(resourceDeliveryOrigin('prod'))) throw new Error('Unexpected Prism SDK origins');
+      builder.onLoad({ filter: /[\\/]@powerformer[\\/]prism-client[\\/].*\.js$/ }, async ({ path }) => ({
+        contents: (await readFile(path, 'utf8'))
+          .replaceAll(dev, prism)
+          .replaceAll(internal, 'https://internal.example.invalid'),
+        loader: 'js',
+      }));
+    },
+  }],
   entryPoints: ['../server/index.ts', '../mcp/index.ts', '../cli/index.ts', '../server/agents/pi-smoke.ts', '../server/mcp/cleanup-cli.ts'],
   outbase: '..',
   outdir: '.stage',
@@ -94,7 +162,8 @@ const { metafile } = await build({
   // instead of requiring ../dist/babel.cjs relative to a generated chunk.
   ...environment,
   define: {
-    ...environment.define, PI_BUNDLED_NODE: 'true',
+    ...environment.define, ...testDefines, PI_BUNDLED_NODE: 'true',
+    __OPENTV_UPDATE_CHANNEL__: desktopDefines.__OPENTV_UPDATE_CHANNEL__,
     __OPENTV_SIGNED_CONFIG__: JSON.stringify(rootSpki ? { channel, rootSpki } : null),
   },
   // Photon reads its WASM relative to its CommonJS __dirname.
@@ -150,6 +219,8 @@ await mkdir('.stage/connector');
 await copyFile(vela, target);
 await chmod(target, 0o755);
 
+await stageMacLocalizations();
+if (process.platform === 'win32') buildWindowsTools('.stage');
 await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
 
 const ids = await collectSymbols(['dist', '.stage', '../web/dist'], 'symbols');

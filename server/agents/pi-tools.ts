@@ -1,3 +1,5 @@
+import { BRAND } from '../../shared/brand.ts';
+import { projectArchiveExtension } from '../../shared/asset-drop.ts';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -16,6 +18,7 @@ import type { OpenTvAgentTool, OpenTvToolResult } from './pi-contract.ts';
 const executionOrExport = new Set([
   'opentv_run_node', 'opentv_run_workflow', 'opentv_cancel_job', 'opentv_stitch_video',
   'opentv_extract_entities', 'opentv_export_project', 'opentv_build_3d_sculta', 'opentv_render_3d_views',
+  'opentv_interactive_export',
 ]);
 
 // Confirmation is static per tool. A batch may replace the entire graph.
@@ -193,8 +196,8 @@ async function writeArchive(root: string, filename: string, buffer: Buffer, sign
     if (error.code !== 'EEXIST') throw error;
   });
   await checkProjectPath(root, 'exports');
-  const stem = filename.replace(/\.(?:opendesign-tv|opentv)\.zip$/i, '').replace(/[^\p{L}\p{N}_-]/gu, '-').slice(0, 48);
-  const file = `${stem || 'project'}-${randomUUID()}.opendesign-tv.zip`;
+  const stem = filename.slice(0, filename.length - (projectArchiveExtension(filename)?.length ?? 0)).replace(/[^\p{L}\p{N}_-]/gu, '-').slice(0, 48);
+  const file = `${stem || 'project'}-${randomUUID()}${BRAND.internal.primaryArchiveExt}`;
   await writeFile(path.join(directory, file), buffer, { flag: 'wx', signal });
   return 'exports/' + file;
 }

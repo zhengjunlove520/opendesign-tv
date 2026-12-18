@@ -79,7 +79,7 @@ import type {
 import { api } from '@/api/client';
 import { navigateApp } from '@/router/navigation';
 import { buildWorkspacePath } from '@/router/paths';
-import { confirmCanvasLeave, previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
+import { confirmCanvasLeave, isCanvasDraftChecking, previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
 import { OPENTV_ASSET_MIME, OPENTV_NODE_TYPE_MIME, OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
@@ -93,6 +93,7 @@ import {
   normalizeWheelDeltas,
 } from '@/utils/canvasInput';
 import {
+  isWorkflowSource,
   validateCanvasNodeMediaHealth,
   validateCanvasWorkflowInputs,
 } from '@shared/node-validation';
@@ -108,7 +109,7 @@ import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
 import { RunReviewDialog } from './RunReviewDialog';
-import { resolveUnsupportedMediaFallback } from '@shared/account-models';
+import { resolveUnsupportedMediaFallback, templateReferenceCount } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { useTemplateAutoLayout } from './useTemplateAutoLayout';
 import { NodeParamDock } from './NodeParamDock';
@@ -232,6 +233,7 @@ const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const checkingDraft = useAppStore(isCanvasDraftChecking);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
@@ -424,8 +426,7 @@ const CanvasInner: React.FC = () => {
     activeProjectId ? { work_id: activeProjectId } : undefined,
   );
 
-  // Auto-fallback unsupported template/external models on image/video nodes:
-  // Image -> GPT Image 2.6, Video -> HappyWan (never touches explicit opendesign:* / BYOK / specialized pins).
+  // Rebind unsupported template models without changing the authored graph.
   const autoReboundRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (
@@ -440,30 +441,27 @@ const CanvasInner: React.FC = () => {
     ) {
       return;
     }
-    const mediaCatalogIncomplete = modelWarnings.some(
-      (w) =>
-        (w.code === 'media_catalog_failed' || w.code === 'provider_catalog_failed') &&
-        (!w.modality || w.modality === 'image' || w.modality === 'video'),
-    );
-    if (mediaCatalogIncomplete) return;
+    if (!canvas || useAppStore.getState().getActiveCanvas() !== canvas) return;
     const signedIn = Boolean(accountStatus.signedIn);
-    for (const node of canvasNodes) {
-      if (node.type !== 'image' && node.type !== 'video') continue;
+    let changed = false;
+    const nodes = canvas.nodes.map(node => {
+      if (node.type !== 'image' && node.type !== 'video' && node.type !== 'audio') return node;
+      if (modelWarnings.some(w => (w.code === 'media_catalog_failed' || w.code === 'provider_catalog_failed') &&
+          (!w.modality || w.modality === node.type))) return node;
       const modelId = node.data.model?.trim();
-      if (!modelId) continue;
+      if (!modelId) return node;
       const key = `${activeProjectId}:${activeCanvasId}:${node.id}:${modelId}:${signedIn ? 'in' : 'out'}`;
-      if (autoReboundRef.current.has(key)) continue;
+      if (autoReboundRef.current.has(key)) return node;
       const patch = resolveUnsupportedMediaFallback(node.type, node.data, {
-        models,
-        providers,
-        signedIn,
+        models, providers, signedIn, referenceCount: templateReferenceCount(canvas, node),
       });
-      if (patch) {
-        autoReboundRef.current.add(key);
-        updateNode(node.id, patch);
-      }
-    }
-  }, [bootstrapped, accountStatus, activeProjectId, activeCanvasId, canvasNodes, models, providers, modelsLoaded, modelsStatus, modelWarnings, updateNode]);
+      if (!patch) return node;
+      autoReboundRef.current.add(key);
+      changed = true;
+      return { ...node, data: { ...node.data, ...patch } };
+    });
+    if (changed) setNodes(nodes);
+  }, [bootstrapped, accountStatus, activeProjectId, activeCanvasId, canvas, models, providers, modelsLoaded, modelsStatus, modelWarnings, setNodes]);
 
   const schedule = useScopedTimeout();
 
@@ -583,8 +581,9 @@ const CanvasInner: React.FC = () => {
         ? nodes.filter((n) => targetIds.includes(n.id))
         : nodes;
       for (const target of targets) {
+        if (canvas && isWorkflowSource(canvas, target)) continue;
         const availability = evaluateNodeAvailability(target);
-        if (!availability.ready) return availability.reason;
+        if (!availability.ready) return `${target.data.label || target.id} · ${availability.reason}`;
       }
       if (canvas && canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
         const wfIssue = validateCanvasWorkflowInputs(
@@ -1449,6 +1448,7 @@ const CanvasInner: React.FC = () => {
   );
 
   useEffect(() => {
+    if (checkingDraft) return;
     const onFocusNode = (ev: Event) => {
       const detail = (ev as CustomEvent<{ nodeId?: string }>).detail;
       if (!detail?.nodeId) return;
@@ -1464,7 +1464,6 @@ const CanvasInner: React.FC = () => {
     };
 
     const onAutoLayoutEv = () => handleAutoLayout();
-
     const onKeyDown = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
       if (
@@ -1514,6 +1513,7 @@ const CanvasInner: React.FC = () => {
             return;
           }
         }
+        if (ev.altKey) return;
         if (ev.key === '0') {
           ev.preventDefault();
           dismissCanvasMenus();
@@ -1615,9 +1615,7 @@ const CanvasInner: React.FC = () => {
       window.removeEventListener('paste', onPaste);
     };
   }, [
-    canvasNodes,
-    reactFlow,
-    addNode,
+    checkingDraft, canvasNodes, reactFlow, addNode,
     centerOnNode,
     spawnNodeAtCenter,
     handleAutoLayout,
@@ -1629,6 +1627,18 @@ const CanvasInner: React.FC = () => {
     isZh,
     spawnDroppedFiles,
   ]);
+
+  // Listen for Voice Companion viewport controls (zoom / fitView).
+  useEffect(() => {
+    const onVoiceCanvas = (ev: Event) => {
+      const op = (ev as CustomEvent<{ op?: string }>).detail?.op;
+      if (op === 'zoomIn') void reactFlow.zoomIn({ duration: 220 });
+      else if (op === 'zoomOut') void reactFlow.zoomOut({ duration: 220 });
+      else if (op === 'fitView') void reactFlow.fitView({ padding: 0.18, duration: 260 });
+    };
+    window.addEventListener('opentv:voice-canvas', onVoiceCanvas);
+    return () => window.removeEventListener('opentv:voice-canvas', onVoiceCanvas);
+  }, [reactFlow]);
 
   // Unified non-passive Mac/Windows wheel, trackpad two-finger pan & pinch zoom engine
   useEffect(() => {
@@ -2099,11 +2109,9 @@ const CanvasInner: React.FC = () => {
           }}
           connectOnClick={false}
           connectionDragThreshold={5}
-          deleteKeyCode={['Backspace', 'Delete']}
+          deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
           onPaneClick={(e) => {
-            setSpawnPicker(null);
-            setQuickConnect(null);
-            setContextMenu(null);
+            dismissCanvasMenus();
             selectNode(null);
             const now = Date.now();
             if (now - lastPaneClickRef.current < 320) {
@@ -2130,6 +2138,8 @@ const CanvasInner: React.FC = () => {
             });
           }}
           onNodeContextMenu={(e, node) => {
+            const target = e.target;
+            if (target instanceof HTMLElement && (target.matches('input, textarea') || target.isContentEditable)) return;
             e.preventDefault();
             if (!stageRef.current) return;
             const rect = stageRef.current.getBoundingClientRect();

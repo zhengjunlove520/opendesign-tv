@@ -1,5 +1,5 @@
 import { API_ENV } from '../../../shared/api-environment.ts';
-import { getHost } from '../host.ts';
+import { getHost, trackingContext } from '../host.ts';
 import { apiFetch, apiUrl } from '../api/transport.ts';
 import type { AccountStatus } from '@shared/types';
 import {
@@ -12,6 +12,7 @@ import {
   OPENTV_PRODUCT,
   parseBrowserTrackingRuntimeConfig,
   parseTrackingPage,
+  parseTrackingUuid,
   parseUtmFromSearchParams,
   readTrackingRuntimeConfigFromDocument,
   resolveTrackingPage,
@@ -20,6 +21,8 @@ import {
   sanitizeTrackingProperties,
   sanitizeUtmTouch,
   toTrackingWorkId,
+  TRACERT_ANON_HEADER,
+  TRACERT_SESSION_HEADER,
   type BrowserTrackingRuntimeConfig,
   type BuiltOutboundLink,
   type OpenTvTrackingPage,
@@ -29,6 +32,15 @@ import {
   type UtmAttributionSnapshot,
   type UtmTouch,
 } from '@shared/tracking-config';
+import {
+  applyUnifiedDeviceIdentity,
+  buildTrackingConfigFetchHeaders,
+  isAutomatedBrowser as detectAutomatedBrowser,
+  isBrowserDntEnabled as detectBrowserDnt,
+  isBrowserEnvBlockedForProd as detectProdBrowserBlock,
+  shouldSuppressServerTrackingForBrowser,
+  type TrackingEventDraftLike,
+} from './browser-guards.ts';
 import {
   getUiClickSpec,
   getUiViewSpec,
@@ -66,20 +78,6 @@ interface QueuedEvent {
   readonly event: string;
   readonly properties: Record<string, unknown>;
   readonly sendInstantly?: boolean;
-}
-
-interface TrackingEventDraftLike {
-  readonly context: {
-    readonly attribution?: Record<string, unknown>;
-    readonly page?: {
-      readonly path?: string;
-      readonly canonical_path?: string;
-      readonly [key: string]: unknown;
-    };
-    readonly [key: string]: unknown;
-  };
-  readonly properties?: Record<string, unknown>;
-  readonly [key: string]: unknown;
 }
 
 // Only standalone owns the browser SDK. The mounted entry leaves analytics
@@ -133,7 +131,7 @@ let runtimeConfigPromise: Promise<BrowserTrackingRuntimeConfig | null> | null = 
 let lensClient: WebLensClient | null = null;
 let initPromise: Promise<WebLensClient | null> | null = null;
 let consentEnabled: boolean | null = null;
-let currentLocale = 'zh';
+let currentLocale = 'zh-CN';
 let latestAccount: AccountStatus | null = null;
 let lastIdentifiedUserId: string | null = null;
 let bootQueue: QueuedEvent[] = [];
@@ -287,14 +285,15 @@ function buildStatusSnapshot(): WebTrackingStatus {
     runtimeConfig = cfg;
   }
   const dntBlocked = isBrowserDntEnabled();
+  const envBlocked = isBrowserEnvBlockedForProd(cfg);
   const configured = Boolean(cfg?.enabled && cfg.tracert);
   const locked = Boolean(cfg?.locked);
   return Object.freeze({
     configured,
     locked,
-    reason: cfg?.reason ?? 'unconfigured',
+    reason: envBlocked ? 'dev_mode' : (cfg?.reason ?? 'unconfigured'),
     dntBlocked,
-    active: configured && !locked && consentEnabled === true && !dntBlocked,
+    active: configured && !locked && !envBlocked && consentEnabled === true && !dntBlocked,
   });
 }
 
@@ -322,43 +321,30 @@ export function detectClientSurface(): ClientSurface {
   return getHost().surface;
 }
 
-export function isBrowserDntEnabled(): boolean {
+export function isBrowserDntEnabled(includeAutomation = true): boolean {
   if (mounted) return false;
-  try {
-    if (typeof navigator === 'undefined') return false;
-    return (
-      navigator.doNotTrack === '1' ||
-      (window as { doNotTrack?: string }).doNotTrack === '1' ||
-      (navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true
-    );
-  } catch {
-    return false;
-  }
+  if (detectBrowserDnt()) return true;
+  if (!includeAutomation) return false;
+  return detectAutomatedBrowser() && (runtimeConfig ?? readTrackingRuntimeConfigFromDocument())?.tracert?.environment !== 'test';
 }
 
-async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | null> {
-  if (runtimeConfig) return runtimeConfig;
-  const fromDoc = readTrackingRuntimeConfigFromDocument();
-  if (fromDoc) {
-    runtimeConfig = fromDoc;
-    notifyStatusListeners();
-    return runtimeConfig;
+async function resolveRuntimeConfig(options?: { readonly forceNetwork?: boolean }): Promise<BrowserTrackingRuntimeConfig | null> {
+  if (mounted) return null;
+  if (!options?.forceNetwork) {
+    if (runtimeConfig) return runtimeConfig;
+    const fromDoc = readTrackingRuntimeConfigFromDocument();
+    if (fromDoc) { runtimeConfig = fromDoc; notifyStatusListeners(); return runtimeConfig; }
   }
   if (!runtimeConfigPromise) {
     runtimeConfigPromise = (async () => {
       try {
-        const res = await apiFetch('/tracking/config', {
-          headers: { Accept: 'application/json' },
-        });
-        if (!res.ok) return null;
+        const res = await apiFetch('/tracking/config', { headers: buildTrackingConfigFetchHeaders(mounted) });
+        if (!res.ok) return runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
         const parsed = parseBrowserTrackingRuntimeConfig(await res.json());
-        if (parsed) {
-          runtimeConfig = parsed;
-          notifyStatusListeners();
-        }
-        return parsed;
+        if (parsed) { runtimeConfig = parsed; notifyStatusListeners(); }
+        return parsed ?? runtimeConfig;
       } catch {
-        return null;
+        return runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
       } finally {
         runtimeConfigPromise = null;
       }
@@ -367,26 +353,15 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
   return runtimeConfigPromise;
 }
 
-function isViteDevBlockedForProd(cfg: BrowserTrackingRuntimeConfig | null | undefined): boolean {
-  try {
-    const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
-    return Boolean(metaEnv?.DEV && cfg?.tracert?.environment === 'prod');
-  } catch {
-    return false;
-  }
-}
-
-function shouldCollectNow(): boolean {
-  return Boolean(
-    loadTracking &&
-      runtimeConfig?.enabled &&
-      runtimeConfig.tracert &&
-      !runtimeConfig.locked &&
-      !isViteDevBlockedForProd(runtimeConfig) &&
-      consentEnabled === true &&
-      !isBrowserDntEnabled(),
-  );
-}
+export const isAutomatedBrowser = (): boolean => (mounted ? false : detectAutomatedBrowser());
+const isBrowserEnvBlockedForProd = (cfg: BrowserTrackingRuntimeConfig | null | undefined) =>
+  mounted ? false : detectProdBrowserBlock(cfg);
+const getUnifiedDeviceId = (): string | null => runtimeConfig?.deviceId?.trim() || null;
+export const shouldSuppressServerTracking = (): boolean =>
+  mounted ? false : shouldSuppressServerTrackingForBrowser(runtimeConfig ?? readTrackingRuntimeConfigFromDocument());
+export const shouldCollectNow = (): boolean =>
+  Boolean(!mounted && loadTracking && runtimeConfig?.enabled && runtimeConfig.tracert && !runtimeConfig.locked &&
+    !isBrowserEnvBlockedForProd(runtimeConfig) && consentEnabled === true && !isBrowserDntEnabled());
 
 function currentTrackingPage(override?: unknown): OpenTvTrackingPage {
   const parsed = parseTrackingPage(override);
@@ -448,10 +423,15 @@ function flushBootQueue(client: WebLensClient): void {
   }
 }
 
-async function ensureLensInitialized(): Promise<WebLensClient | null> {
+async function ensureLensInitialized(
+  options?: { readonly refreshRuntimeConfig?: boolean },
+): Promise<WebLensClient | null> {
+  if (mounted) return null;
   const load = loadTracking;
   if (!load) return null;
-  const cfg = await resolveRuntimeConfig();
+  const needsRefresh =
+    options?.refreshRuntimeConfig === true && (!runtimeConfig?.deviceId || !runtimeConfig?.installUtm);
+  const cfg = await resolveRuntimeConfig(needsRefresh ? { forceNetwork: true } : undefined);
   if (!cfg || !shouldCollectNow() || !cfg.tracert) {
     bootQueue = [];
     return null;
@@ -462,13 +442,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
       const surface = detectClientSurface();
       syncInboundUtmAttribution();
       lensClient.setConsent('granted');
-      lensClient.setContext(
-        {
-          product: OPENTV_PRODUCT,
-          surface,
-        },
-        { scope: 'runtime' },
-      );
+      lensClient.setContext({ product: OPENTV_PRODUCT, surface }, { scope: 'runtime' });
       lensClient.setContext({ locale: currentLocale }, { scope: 'browser' });
       applyIdentity(lensClient, latestAccount);
       flushBootQueue(lensClient);
@@ -483,7 +457,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
   const targetTracert = cfg.tracert;
   initPromise = (async () => {
     try {
-      const { createWebLens, syncTracertPlugin } = await runOptionalImport(load);
+      const { createWebLens, syncTracertPlugin, observeFrames, sampleFps, pageFields, trackingQueue } = await runOptionalImport(load);
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;
@@ -491,7 +465,16 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
       syncInboundUtmAttribution();
       const surface = detectClientSurface();
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const unifiedDeviceId = getUnifiedDeviceId();
 
+      const host = getHost();
+      const result = surface === 'desktop' && host.available(trackingContext)
+        ? await host.invoke<{ install_id?: string; tracert_session_id?: string }>(trackingContext, 'get')
+        : null;
+      if (!shouldCollectNow()) return null;
+      const join = result?.ok ? result.data : undefined;
+      const installId = parseTrackingUuid(join?.install_id);
+      const desktopSession = parseTrackingUuid(join?.tracert_session_id);
       const client = createWebLens({
         app: OPENTV_PRODUCT,
         environment: targetTracert.environment,
@@ -508,10 +491,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
             storage: 'localStorage',
             sessionScope: 'browser',
           },
-          runtimeContext: {
-            product: OPENTV_PRODUCT,
-            surface,
-          },
+          runtimeContext: { product: OPENTV_PRODUCT, surface },
           features: {
             pageViews: {
               mode: 'history',
@@ -528,6 +508,9 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
               ? {
                   targets: [origin],
                   exclude: [apiUrl('/events'), apiUrl('/tracking/config')],
+                  ...(unifiedDeviceId
+                    ? { headers: { sessionId: TRACERT_SESSION_HEADER, anonymousId: 'x-opentv-browser-tab-id' } }
+                    : {}),
                 }
               : false,
             // Keep privacy-first curated events; disable wildcard DOM auto-capture so local project titles never leak.
@@ -539,22 +522,18 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
             spmPre: false,
           },
           extraConfig: {
-            queueStorage: surface === 'desktop' ? 'localStorage' : 'sessionStorage',
+            queueStorage: trackingQueue(surface, targetTracert),
             beforeSend(draft: TrackingEventDraftLike) {
-              if (!shouldCollectNow()) return null;
+              // Tracert updates local identity before this hook. Its separate
+              // identify envelope has no event by design and is not a capture.
+              if (!shouldCollectNow() || draft.type !== 'capture' || !hasEventName(draft.event)) return null;
               const snapshot = syncInboundUtmAttribution();
               const utmProps = buildUtmEventProperties(snapshot);
               const utmContext = buildUtmContextAttribution(snapshot);
               const rawProps = draft.properties ?? {};
-              const contextPagePath =
-                typeof draft.context.page?.path === 'string' && draft.context.page.path.trim()
-                  ? draft.context.page.path
-                  : typeof draft.context.page?.canonical_path === 'string' &&
-                      draft.context.page.canonical_path.trim()
-                    ? draft.context.page.canonical_path
-                    : undefined;
-              const pathname =
-                contextPagePath ??
+              const page = draft.context.page;
+              const pathname = [page?.path, page?.canonicalPath, page?.canonical_path]
+                .find(value => typeof value === 'string' && value.trim()) ??
                 (typeof window !== 'undefined' ? window.location?.pathname : undefined);
               const derivedPage = parseTrackingPage(rawProps.page) ?? resolveTrackingPage(pathname);
               const derivedScene =
@@ -565,43 +544,45 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
                 typeof rawProps.work_id === 'string' && rawProps.work_id.trim()
                   ? toTrackingWorkId(rawProps.work_id)
                   : resolveTrackingWorkIdFromPath(pathname);
+              const { buildChannel } = targetTracert;
               const cleaned = sanitizeTrackingProperties({
                 product: OPENTV_PRODUCT,
                 surface,
-                page: derivedPage,
                 ...(derivedScene ? { scene: derivedScene } : {}),
-                ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
                 ...utmProps,
                 ...rawProps,
+                ...(buildChannel ? { build_channel: buildChannel, is_packaged: buildChannel !== 'source' } : {}),
+                page: derivedPage,
+                locale: currentLocale,
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
               });
-              const nextAttribution = utmContext
-                ? sanitizeTrackingProperties({
-                    ...(draft.context.attribution ?? {}),
-                    ...utmContext,
-                  })
-                : draft.context.attribution;
+              const fields = pageFields(page, pathname, currentLocale, targetTracert.spmA, rawProps);
+              const sessionId = desktopSession ?? parseTrackingUuid(draft.identity?.sessionId);
               return {
                 ...draft,
-                ...(nextAttribution
-                  ? {
-                      context: {
-                        ...draft.context,
-                        attribution: nextAttribution,
-                      },
-                    }
-                  : {}),
-                properties: cleaned,
+                ...applyUnifiedDeviceIdentity(draft, getUnifiedDeviceId()),
+                context: {
+                  ...draft.context,
+                  page: fields.page,
+                  custom: {
+                    app: OPENTV_PRODUCT,
+                    ...(installId ? { install_id: installId } : {}),
+                    ...(sessionId ? { tracert_session_id: sessionId } : {}),
+                  },
+                  attribution: sanitizeTrackingProperties(utmContext ?? {}),
+                },
+                properties: { ...cleaned, ...fields.properties },
               };
             },
           },
         }),
       });
-
       lensClient = client;
+      if (surface === 'desktop') sampleFps(shouldCollectNow, subscribeTrackingStatus, trackEvent);
       client.setContext({ locale: currentLocale }, { scope: 'browser' });
       applyIdentity(client, latestAccount);
       flushBootQueue(client);
+      observeFrames(shouldCollectNow, subscribeTrackingStatus, trackEvent);
       return client;
     } catch {
       bootQueue = [];
@@ -616,10 +597,12 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
 
 export async function initWebTracking(input: InitWebTrackingInput): Promise<void> {
   if (mounted || !loadTracking) return;
+  const wasDisabled = consentEnabled === false;
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
-  const dntBlocked = isBrowserDntEnabled();
+  // Automation blocks collection but is not a consent withdrawal. Preserve pending test attribution.
+  const dntBlocked = isBrowserDntEnabled(false);
   if (consentEnabled !== true || dntBlocked) {
     bootQueue = [];
     lastIdentifiedUserId = null;
@@ -637,7 +620,9 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
     }
   }
   notifyStatusListeners();
-  await resolveRuntimeConfig();
+  await resolveRuntimeConfig(
+    consentEnabled === true && wasDisabled && (!runtimeConfig?.deviceId || !runtimeConfig?.installUtm) ? { forceNetwork: true } : undefined,
+  );
   if (!shouldCollectNow()) {
     bootQueue = [];
     return;
@@ -648,8 +633,9 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
 
 export function syncTrackingConsent(enabled: boolean): void {
   if (mounted || !loadTracking) return;
+  const wasDisabled = consentEnabled !== true;
   consentEnabled = Boolean(enabled);
-  if (consentEnabled !== true || isBrowserDntEnabled()) {
+  if (consentEnabled !== true || isBrowserDntEnabled(false)) {
     bootQueue = [];
     lastIdentifiedUserId = null;
     clearStoredUtmAttribution();
@@ -665,7 +651,7 @@ export function syncTrackingConsent(enabled: boolean): void {
   }
   notifyStatusListeners();
   syncInboundUtmAttribution();
-  void ensureLensInitialized();
+  void ensureLensInitialized({ refreshRuntimeConfig: wasDisabled });
 }
 
 export function syncTrackingIdentity(account: AccountStatus | null): void {
@@ -688,13 +674,15 @@ export function syncTrackingLocale(locale: string): void {
   }
 }
 
+const hasEventName = (event: unknown) => typeof event === 'string' && event.trim().length > 0;
+
 export function trackEvent(
   event: string,
   properties?: Record<string, unknown>,
   options?: { readonly sendInstantly?: boolean },
 ): void {
-  if (mounted || !loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
-  if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked || isViteDevBlockedForProd(runtimeConfig))) return;
+  if (mounted || !loadTracking || !hasEventName(event) || consentEnabled === false || isBrowserDntEnabled()) return;
+  if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked || isBrowserEnvBlockedForProd(runtimeConfig))) return;
 
   const surface = detectClientSurface();
   const normalizedProps = properties ? { ...properties } : {};
@@ -714,11 +702,7 @@ export function trackEvent(
 
   if (lensClient) {
     try {
-      lensClient.track(
-        event,
-        cleaned,
-        options?.sendInstantly ? { immediate: true } : undefined,
-      );
+      lensClient.track(event, cleaned, options?.sendInstantly ? { immediate: true } : undefined);
     } catch {
       // Never throw from analytics.
     }
@@ -796,7 +780,7 @@ export function trackDraftEdited(
     area,
     draft_id: properties.draft_id,
     input_kind: inputKind,
-    ...(properties.work_id ? { work_id: properties.work_id } : {}),
+    work_id: properties.work_id ?? properties.draft_id,
   });
 }
 
@@ -818,8 +802,13 @@ export function createTrackingEntryId(): string {
 }
 
 export function getTrackingAttributionHeaders(): Record<string, string> {
+  return mounted || !loadTracking || !shouldCollectNow() ? {} : buildUtmSnapshotHeaders(syncInboundUtmAttribution());
+}
+
+export function getTrackingRequestHeaders(): Record<string, string> {
   if (mounted || !loadTracking || !shouldCollectNow()) return {};
-  return buildUtmSnapshotHeaders(syncInboundUtmAttribution());
+  const deviceId = getUnifiedDeviceId();
+  return { ...(deviceId ? { [TRACERT_ANON_HEADER]: deviceId } : {}), ...buildUtmSnapshotHeaders(syncInboundUtmAttribution()) };
 }
 
 export function getCurrentUtmSnapshot(): UtmAttributionSnapshot {

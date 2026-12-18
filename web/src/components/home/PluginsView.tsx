@@ -1,3 +1,5 @@
+import { PROJECT_IMPORT_ACCEPT } from '@shared/asset-drop';
+import { BRAND } from '@shared/brand';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useRef, useState } from 'react';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
@@ -39,8 +41,8 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
     titleEn: 'Canvas Director',
     descZh: '把自然语言创意拆解并编排为完整画布工作流（脚本 → 关键帧 → 视频 → 配音 → 合成）。',
     descEn: 'Turn natural-language ideas into wired canvas workflows from script and keyframes to final cut.',
-    promptZh: '使用 OpenDesign TV 的 opentv-director 技能，帮我把这段创意搭成一条可运行的画布工作流：',
-    promptEn: 'Use the OpenDesign TV opentv-director skill to turn this idea into a runnable canvas workflow:',
+    promptZh: `使用 ${BRAND.displayName} 的 opentv-director 技能，帮我把这段创意搭成一条可运行的画布工作流：`,
+    promptEn: `Use the ${BRAND.displayName} opentv-director skill to turn this idea into a runnable canvas workflow:`,
   },
   {
     id: 'opentv-short-drama',
@@ -49,8 +51,8 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
     titleEn: '9:16 Vertical Short Drama',
     descZh: '3 秒黄金钩子开场、角色一致性、低成本视频生成与竖屏字幕安全区排版。',
     descEn: 'Vertical short drama pipeline with 3s hooks, character lock, low-cost video clips, and FFmpeg merge.',
-    promptZh: '使用 OpenDesign TV 的 opentv-short-drama 技能，帮我规划一部 9:16 竖屏短剧的分镜与画布：',
-    promptEn: 'Use the OpenDesign TV opentv-short-drama skill to plan a 9:16 vertical short drama storyboard and canvas:',
+    promptZh: `使用 ${BRAND.displayName} 的 opentv-short-drama 技能，帮我规划一部 9:16 竖屏短剧的分镜与画布：`,
+    promptEn: `Use the ${BRAND.displayName} opentv-short-drama skill to plan a 9:16 vertical short drama storyboard and canvas:`,
   },
   {
     id: 'opentv-comic-drama',
@@ -59,8 +61,8 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
     titleEn: 'Motion Comic Playbook',
     descZh: '小说或脚本拆解、角色定妆表、条漫分镜帧与动态视频旁白成片。',
     descEn: 'Novel-to-comic pipeline covering character sheets, dynamic comic panels, motion clips, and voiceover.',
-    promptZh: '使用 OpenDesign TV 的 opentv-comic-drama 技能，帮我把这段故事做成角色定妆与漫剧分镜画布：',
-    promptEn: 'Use the OpenDesign TV opentv-comic-drama skill to build character sheets and a motion comic canvas for this story:',
+    promptZh: `使用 ${BRAND.displayName} 的 opentv-comic-drama 技能，帮我把这段故事做成角色定妆与漫剧分镜画布：`,
+    promptEn: `Use the ${BRAND.displayName} opentv-comic-drama skill to build character sheets and a motion comic canvas for this story:`,
   },
   {
     id: 'opentv-3d-sculta',
@@ -69,8 +71,8 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
     titleEn: '3D Scene Blocking (Sculta)',
     descZh: '参数化搭建 3D 场景与道具，输出多视角参考图对齐后续生图与生视频构图。',
     descEn: 'Parametrically block 3D scenes and props, then render multi-view references for consistent image/video shots.',
-    promptZh: '使用 OpenDesign TV 的 opentv-3d-sculta 技能，帮我搭建一个 3D 预演场景并输出多视角参考图：',
-    promptEn: 'Use the OpenDesign TV opentv-3d-sculta skill to build a 3D blocking scene and render multi-view references:',
+    promptZh: `使用 ${BRAND.displayName} 的 opentv-3d-sculta 技能，帮我搭建一个 3D 预演场景并输出多视角参考图：`,
+    promptEn: `Use the ${BRAND.displayName} opentv-3d-sculta skill to build a 3D blocking scene and render multi-view references:`,
   },
 ];
 
@@ -276,7 +278,7 @@ export function PluginsView() {
             <input
               ref={zipInputRef}
               type="file"
-              accept=".zip,.opendesign-tv.zip,.opentv.zip,.odtv"
+              accept={PROJECT_IMPORT_ACCEPT}
               hidden
               onChange={(e) => {
                 void handleZipImport(e.currentTarget.files?.[0]);

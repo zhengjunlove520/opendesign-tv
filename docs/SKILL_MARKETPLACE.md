@@ -1,6 +1,6 @@
-# OpenDesign TV Skill Marketplace Architecture & Publishing Guide
+# OpenTV Skill Marketplace Architecture & Publishing Guide
 
-OpenDesign TV's Skill Marketplace delivers native creative playbooks (`SKILL.md` + optional `references/*.md`) bound to OpenDesign TV's Headless MCP tools and curated model stack (`shared/model-presets.ts`). It follows a static R2/CDN + `catalog.json` distribution architecture with strict integrity verification and offline fallback.
+OpenTV's Skill Marketplace delivers native creative playbooks (`SKILL.md` + optional `references/*.md`) bound to OpenTV's Headless MCP tools and curated model stack (`shared/model-presets.ts`). It follows a static R2/CDN + `catalog.json` distribution architecture with strict integrity verification and offline fallback.
 
 ## 1. Dual-Mode Catalog Resolution (`repository` / `hosted`)
 

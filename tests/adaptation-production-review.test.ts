@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
 import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { OpenTvTracker } from '../server/tracking.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { priorState } from '../server/remake/production-review.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
@@ -39,7 +40,8 @@ after(() => rm(dir, { force: true, recursive: true }));
 async function fixture(opts: {
   handoff?: ScriptShot['handoff']; changedScene?: boolean; enabled?: boolean; frames?: boolean;
   failedReview?: boolean; partial?: boolean;
-  retake?: 'accepted' | 'kept' | 'failed' | 'story';
+  retake?: 'accepted' | 'kept' | 'failed' | 'story' | 'empty';
+  tracker?: OpenTvTracker;
 } = {}) {
   const store = new ProjectStore(dir);
   const { project, canvas } = await store.createProject({
@@ -87,6 +89,7 @@ async function fixture(opts: {
       const i = input.prompt.includes('动作1') ? 1 : 0;
       if (input.idempotencyKey?.includes(':retake:')) {
         calls.push('retake' + i);
+        if (opts.retake === 'empty') return { model: videoModel, costUsd: 0.15, outputs: [] };
         if (opts.retake === 'failed') throw new Error('mock failure');
         assert.ok(input.prompt.includes(issue.suggestion));
         assert.equal(!!input.firstFramePath, !!opts.frames);
@@ -111,7 +114,7 @@ async function fixture(opts: {
     },
     async generateAudio() { throw new Error('unexpected TTS'); },
     async generateText() { throw new Error('unexpected script generation'); },
-  });
+  }, {}, opts.tracker);
   const run = async (nodeIds: string[], guarded = false) => {
     const result = await executor.runWorkflow(project.id, graph.id, { nodeIds, guarded, expectedRevision: graph.revision });
     assert.equal(result.job.status, 'completed', result.job.message);
@@ -226,4 +229,16 @@ test('a single opt-in correction replaces both active takes only after full revi
       assert.ok((await probeMedia(await f.resolve(data.takeHistory![0].outputAssets![0].relativePath))).hasVideo);
     }
   }
+});
+
+test('an empty retake candidate keeps the charged cost and reports failure', media, async t => {
+  const tracker = new OpenTvTracker({ spmA: null });
+  const capture = t.mock.method(tracker, 'capture');
+  const f = await fixture({ retake: 'empty', tracker });
+  const canvas = await f.run([...ids, editorId]);
+  assert.equal(canvas.nodes.find(n => n.id === editorId)!.data.adaptFilmReview?.retake?.outcome, 'failed');
+  const videos = capture.mock.calls.filter(c => c.arguments[0] === 'generation_finished' && c.arguments[1]?.node_type === 'video');
+  assert.equal(videos.length, 3);
+  assert.equal(videos[2].arguments[1]?.estimated_cost_usd, 0.15);
+  assert.equal(videos[2].arguments[1]?.outcome, 'failure');
 });

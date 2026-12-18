@@ -1,359 +1,17 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer as createHttpServer } from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
-import { test, type TestContext } from 'node:test';
-import { createServer as createStudio } from './fixtures/server.ts';
+import { test } from 'node:test';
 import { computeStructuralCanvasRevision, TurnGuard } from '../server/agents/turn-guard.ts';
-import { clearOpenDesignCaches, OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { GenerationTrace } from '../server/generation-tracking.ts';
+import { generateOpenDesignImage, generateOpenDesignAudio, OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { VideoPendingError } from '../server/providers/errors.ts';
 import { getOpenDesignVideoQueue } from '../server/providers/opendesign-video-queue.ts';
 import { CanvasRevisionConflictError } from '../server/projects/store.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { eventBus } from '../server/events.ts';
-import type { AppEvent, CanvasNode, WorkflowJob } from '../shared/types.ts';
-import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
-import { manageOpenDesignFixture } from './opendesign-fixture.ts';
-
-interface MockVideoAttempt {
-  model: string;
-  prompt: string;
-  workspaceId?: string;
-  idempotencyKey?: string;
-  status: number;
-  taskId?: string;
-  images?: Array<{ asset_id: string; role: string }>;
-}
-
-interface QuotaFixtureOptions {
-  videoQuota?: number;
-}
-
-async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptions = {}) {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-od-queue-'));
-  const runtime = manageOpenDesignFixture(t, home);
-  const amr = path.join(home, 'amr');
-  await mkdir(amr, { recursive: true });
-
-  let controlKey = 'ctrl-' + randomUUID();
-  let runtimeKey = 'rt-' + randomUUID();
-  let uploadSeq = 0;
-  let taskSeq = 0;
-
-  const state = {
-    videoQuota: opts.videoQuota ?? 1,
-    activeVideoTasks: new Set<string>(),
-    completedVideoTasks: new Set<string>(),
-    /** Optional task gate: while present, active video tasks stay 'running' until resolved. */
-    holdVideoCompletion: undefined as Promise<void> | undefined,
-    /** Optional per-prompt fault override returning HTTP status + JSON body once or permanently. */
-    faultHandler: undefined as
-      | ((attempt: {
-          prompt: string;
-          idempotencyKey?: string;
-          workspaceId?: string;
-          activeCount: number;
-        }) =>
-          | Promise<{ status: number; body: unknown; headers?: Record<string, string> } | undefined>
-          | { status: number; body: unknown; headers?: Record<string, string> }
-          | undefined)
-      | undefined,
-    /** Optional image gate for multi-level tests. */
-    holdImageCompletion: undefined as Promise<void> | undefined,
-    videoAttempts: [] as MockVideoAttempt[],
-    uploadInits: [] as Array<{ idempotencyKey?: string; assetId: string }>,
-    uploadPuts: 0,
-    uploadCommits: 0,
-    imageTasks: 0,
-    onVideoAccepted: undefined as ((taskId: string, prompt: string) => void) | undefined,
-    onImageSubmitted: undefined as (() => void) | undefined,
-    logout: async () => {
-      await rm(path.join(amr, 'config.json'), { force: true });
-      clearOpenDesignCaches();
-    },
-    switchAccount: async () => {
-      controlKey = 'ctrl-' + randomUUID();
-      runtimeKey = 'rt-' + randomUUID();
-      await writeFile(
-        path.join(amr, 'config.json'),
-        JSON.stringify({
-          profiles: {
-            prod: {
-              apiUrl,
-              linkUrl: apiUrl + '/link',
-              controlKey,
-              runtimeKey,
-              user: { id: 'user-switched', email: 'switched@test.local' },
-            },
-          },
-        }),
-      );
-      clearOpenDesignCaches();
-    },
-  };
-
-  let apiUrl = '';
-  const upstream = createHttpServer(async (req, res) => {
-    const url = req.url || '/';
-    const auth = req.headers.authorization;
-    const wsHeader =
-      typeof req.headers['x-vela-workspace-id'] === 'string'
-        ? req.headers['x-vela-workspace-id']
-        : undefined;
-    const idempotencyKey =
-      typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : undefined;
-
-    const json = (body: unknown, status = 200, extraHeaders: Record<string, string> = {}) => {
-      res.writeHead(status, { 'Content-Type': 'application/json', ...extraHeaders });
-      res.end(JSON.stringify(body));
-    };
-
-    if (url === '/api/v1/workspaces') {
-      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
-      return json({
-        items: [
-          {
-            workspaceId: 'ws_team',
-            workspaceName: 'Nexu Studio',
-            workspaceType: 'team',
-            role: 'owner',
-            isDefault: true,
-            memberCount: 3,
-            lifecycleState: 'active',
-            memberStatus: 'active',
-          },
-        ],
-      });
-    }
-
-    if (url === '/api/v1/workspaces/ws_team/billing/snapshot') {
-      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
-      return json({
-        schemaVersion: 1,
-        billingMode: 'shared',
-        workspaceId: 'ws_team',
-        billing: { billingState: 'active', planId: 'plus' },
-        plan: { tier: 'plus', interval: 'monthly', status: 'active' },
-        wallet: { balanceUsd: '371.04' },
-      });
-    }
-
-    if (url === '/api/v1/media/models?include_audio=true&expand=schema') {
-      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
-      return json({
-        models: [
-          {
-            model: 'magi-2',
-            kind: 'video',
-            display_name: 'Magi-2',
-            enabled: true,
-            capabilities: {
-              durations: { values: [4, 5, 10], default: 5 },
-              resolutions: { values: ['720p', '1080p'], default: '720p' },
-              aspect_ratios: ['9:16', '16:9', '1:1'],
-              max_input_images: 2,
-            },
-          },
-          {
-            model: 'nano-banana-3',
-            kind: 'image',
-            display_name: 'Nano Banana 3',
-            enabled: true,
-          },
-        ],
-      });
-    }
-
-    if (req.method === 'POST' && url === '/api/v1/media/uploads') {
-      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
-      for await (const _chunk of req) { /* drain */ }
-      const assetId = `asset_${++uploadSeq}`;
-      state.uploadInits.push({ idempotencyKey, assetId });
-      return json({ asset_id: assetId, upload_url: `${apiUrl}/upload-blob/${assetId}` });
-    }
-
-    if (req.method === 'PUT' && url.startsWith('/upload-blob/')) {
-      for await (const _chunk of req) { /* drain */ }
-      state.uploadPuts += 1;
-      res.writeHead(200);
-      res.end();
-      return;
-    }
-
-    if (req.method === 'POST' && /^\/api\/v1\/media\/uploads\/[^/]+\/commit$/.test(url)) {
-      for await (const _chunk of req) { /* drain */ }
-      state.uploadCommits += 1;
-      return json({ ok: true });
-    }
-
-    if (req.method === 'POST' && url === '/api/v1/media/images/generations') {
-      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
-      for await (const _chunk of req) { /* drain */ }
-      const id = `img-${++state.imageTasks}`;
-      state.onImageSubmitted?.();
-      return json({ task_id: id });
-    }
-
-    if (req.method === 'GET' && /^\/api\/v1\/media\/images\/tasks\/[^/]+$/.test(url)) {
-      if (state.holdImageCompletion) {
-        return json({ status: 'running' });
-      }
-      return json({
-        status: 'succeeded',
-        actual_cost_usd: 0.02,
-        assets: [{ url: `${apiUrl}/image-content.png` }],
-      });
-    }
-
-    if (req.method === 'GET' && url === '/image-content.png') {
-      res.writeHead(200, { 'Content-Type': 'image/png' });
-      res.end(VALID_PNG_BUFFER);
-      return;
-    }
-
-    if (req.method === 'POST' && url === '/api/v1/media/videos/tasks') {
-      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
-      let raw = '';
-      for await (const chunk of req) raw += chunk;
-      const body = JSON.parse(raw) as {
-        model?: string;
-        prompt?: string;
-        images?: Array<{ asset_id: string; role: string }>;
-      };
-      const prompt = String(body.prompt ?? '');
-
-      const customFault = await state.faultHandler?.({
-        prompt,
-        idempotencyKey,
-        workspaceId: wsHeader,
-        activeCount: state.activeVideoTasks.size,
-      });
-      if (customFault) {
-        state.videoAttempts.push({
-          model: String(body.model ?? ''),
-          prompt,
-          workspaceId: wsHeader,
-          idempotencyKey,
-          status: customFault.status,
-          images: body.images,
-        });
-        return json(customFault.body, customFault.status, customFault.headers);
-      }
-
-      if (state.activeVideoTasks.size >= state.videoQuota) {
-        state.videoAttempts.push({
-          model: String(body.model ?? ''),
-          prompt,
-          workspaceId: wsHeader,
-          idempotencyKey,
-          status: 429,
-          images: body.images,
-        });
-        return json({ error: 'video_concurrency_limit_exceeded' }, 429);
-      }
-
-      const taskId = `vwt_${++taskSeq}`;
-      state.activeVideoTasks.add(taskId);
-      state.videoAttempts.push({
-        model: String(body.model ?? ''),
-        prompt,
-        workspaceId: wsHeader,
-        idempotencyKey,
-        status: 200,
-        taskId,
-        images: body.images,
-      });
-      state.onVideoAccepted?.(taskId, prompt);
-      return json({ task_id: taskId });
-    }
-
-    const pollMatch = /^\/api\/v1\/media\/videos\/tasks\/([^/]+)$/.exec(url);
-    if (req.method === 'GET' && pollMatch) {
-      const taskId = decodeURIComponent(pollMatch[1]);
-      if (state.holdVideoCompletion && !state.completedVideoTasks.has(taskId)) {
-        return json({ status: 'running' });
-      }
-      state.activeVideoTasks.delete(taskId);
-      state.completedVideoTasks.add(taskId);
-      return json({ status: 'succeeded', actual_cost_usd: 0.24 });
-    }
-
-    if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
-      res.writeHead(200, { 'Content-Type': 'video/mp4' });
-      res.end(VALID_MP4_BUFFER);
-      return;
-    }
-
-    return json({ error: 'not_found' }, 404);
-  });
-
-  upstream.listen(0, '127.0.0.1');
-  await once(upstream, 'listening');
-  runtime.trackUpstream(upstream);
-  const addr = upstream.address();
-  assert.ok(addr && typeof addr !== 'string');
-  apiUrl = `http://127.0.0.1:${addr.port}`;
-
-  await writeFile(
-    path.join(amr, 'config.json'),
-    JSON.stringify({
-      profiles: {
-        prod: {
-          apiUrl,
-          linkUrl: apiUrl + '/link',
-          controlKey,
-          runtimeKey,
-          user: { id: 'user-a', email: 'creator@test.local' },
-        },
-      },
-    }),
-  );
-
-  runtime.setEnvironment({
-    HOME: home,
-    PATH: '',
-    AMR_HOME: amr,
-    OPENTV_VELA_BIN: path.join(home, 'missing-vela'),
-    OPENTV_PROJECTS_DIR: path.join(home, 'projects'),
-  });
-  clearOpenDesignCaches();
-
-  const studio = await createStudio({
-    projectsDir: path.join(home, 'projects'),
-    configPath: path.join(home, 'config.json'),
-    enableWatcher: false,
-  });
-  runtime.trackStudio(studio);
-  await studio.providers.getAccountStatus(true);
-
-  const createVideoNode = (
-    id: string,
-    label: string,
-    prompt: string,
-    extraData: Partial<CanvasNode['data']> = {},
-  ): CanvasNode => ({
-    id,
-    type: 'video',
-    position: { x: 0, y: 0 },
-    data: {
-      label,
-      nodeType: 'video',
-      status: 'idle',
-      mode: 'text-to-video',
-      model: 'opendesign:magi-2',
-      providerId: 'opendesign-account',
-      prompt,
-      aspectRatio: '9:16',
-      resolution: '1080p',
-      durationSec: 5,
-      ...extraData,
-    },
-  });
-
-  return { studio, state, apiUrl, createVideoNode };
-}
+import type { AppEvent, CanvasNode, VideoOrder, WorkflowJob } from '../shared/types.ts';
+import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
 test('OPEND-7395: 6-node batch on quota=1 clears stale errors upfront, queues cleanly, reuses uploads, rotates key on 429, and never double-bills', async (t) => {
   const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1 });
@@ -843,6 +501,7 @@ test('OPEND-7395: single queued child cancel restores completed take, releases r
 test('OPEND-7395: cloud-lag grace retries once after local slot release, while cold-start 429 and non-429 errors fail fast with zero retries', async (t) => {
   const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1 });
   const { project, canvas } = await studio.store.createProject({ name: 'Grace & Fail-Fast' });
+  const captured = t.mock.method(studio.tracker, 'capture');
 
   const nodes = [
     createVideoNode('v1', '镜1', 'grace-1'),
@@ -918,6 +577,20 @@ test('OPEND-7395: cloud-lag grace retries once after local slot release, while c
   const wfRes = await wf;
   assert.equal(wfRes.job.status, 'completed');
   assert.equal(zeroActive429Count, 1);
+  const events = captured.mock.calls.filter(c => c.arguments[0] === 'generation_finished').map(c => c.arguments[1]!);
+  assert.equal(events.length, 6);
+  assert.equal(events[0].http_status, 429);
+  assert.equal(events[0].requeue_429_count, 0);
+  const completed = events.slice(4);
+  assert.ok(completed.some(e => Number(e.requeue_429_count) > 0));
+  for (const event of completed) {
+    const accepted = state.videoAttempts.find(a => a.taskId === event.task_id);
+    assert.ok(accepted);
+    assert.equal(event.http_status, 200);
+    assert.equal(event.requeue_429_count, state.videoAttempts.filter(a => a.prompt === accepted.prompt && a.status === 429).length);
+    assert.ok(Number(event.t4_ms) > 0);
+  }
+  assert.ok(completed.some(e => Number(e.t2_ms) > 0));
   const secondGracePrompt = firstGracePrompt === 'grace-1' ? 'grace-2' : 'grace-1';
   assert.equal(state.videoAttempts.filter((a) => a.prompt === secondGracePrompt && a.status === 200).length, 1);
 });
@@ -1215,4 +888,216 @@ test('OPEND-7395 review: batchCount > 1 clears videoTask/runningStartedAt when q
     idempotencyKey: 'batch-guarded-2',
   });
   assert.equal(followUp.job.status, 'completed');
+});
+
+test('paid image and audio tasks retain charges when assets are missing', async t => {
+  const { studio } = await createQuotaFixture(t, { missingAssets: true });
+  const capture = t.mock.method(studio.tracker, 'capture');
+  for (const nodeType of ['image', 'audio']) {
+    const trace = new GenerationTrace(studio.tracker, { nodeType });
+    const model = nodeType === 'image' ? 'nano-banana-3' : 'elevenlabs-sound-v3';
+    const generate = nodeType === 'image' ? generateOpenDesignImage : generateOpenDesignAudio;
+    await assert.rejects(trace.run(() => generate({ model, prompt: 'rain' })), /succeeded without assets/);
+    trace.finish({ model, outcome: 'failure' });
+  }
+  const costs = capture.mock.calls.filter(c => c.arguments[0] === 'generation_finished').map(c => c.arguments[1]?.estimated_cost_usd);
+  assert.deepEqual(costs, [0.02, 0.03]);
+});
+
+for (const modality of ['image', 'audio'] as const) {
+  test('a failed platform download preserves the ' + modality + ' estimate without a settlement', async t => {
+    const { studio } = await createQuotaFixture(t, { unpricedDownloadFailure: true });
+    const capture = t.mock.method(studio.tracker, 'capture');
+    const trace = new GenerationTrace(studio.tracker, { nodeType: modality });
+    const resolved = await studio.providers.resolveModel('opendesign:nano-banana-3', 'image');
+    const id = modality === 'image' ? 'opendesign:nano-banana-3' : 'opendesign:elevenlabs-sound-v3';
+    t.mock.method(studio.providers, 'resolveModel', async () => ({
+      provider: resolved.provider,
+      model: { ...resolved.model, id, modality, priceUnit: 'request', priceUsd: 0.08 },
+    }));
+    await assert.rejects(trace.run(() => modality === 'image'
+      ? studio.providers.generateImage({ model: id, prompt: 'rain' })
+      : studio.providers.generateAudio({ model: id, prompt: 'rain' })), /404/);
+    trace.finish({ outcome: 'failure' });
+    const finished = capture.mock.calls.find(c => c.arguments[0] === 'generation_finished');
+    assert.equal(finished?.arguments[1]?.estimated_cost_usd, 0.08);
+  });
+}
+
+test('video downloads without a workflow receipt handler retain the settled estimate', async t => {
+  const { studio } = await createQuotaFixture(t, { unpricedDownloadFailure: true });
+  const capture = t.mock.method(studio.tracker, 'capture');
+  const trace = new GenerationTrace(studio.tracker, { nodeType: 'video' });
+  const model = 'opendesign:magi-2';
+  const resolved = await studio.providers.resolveModel(model, 'video');
+  t.mock.method(studio.providers, 'resolveModel', async () => ({
+    provider: resolved.provider,
+    model: { ...resolved.model, priceUnit: 'request', priceUsd: 0.18 },
+  }));
+  await assert.rejects(trace.run(() => studio.providers.generateVideo({
+    model, mode: 'text-to-video', prompt: 'rain', duration: 5,
+  })), /404/);
+  trace.finish({ outcome: 'failure' });
+  const finished = capture.mock.calls.find(c => c.arguments[0] === 'generation_finished');
+  assert.equal(finished?.arguments[1]?.estimated_cost_usd, 0.18);
+});
+
+test('OPEND-7565: needs_reconciliation releases the video slot, keeps the original order, and recovers it later without a new order', { timeout: 60_000 }, async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 4 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Needs Reconciliation' });
+  await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [createVideoNode('r1', '镜1', 'recon-1'), createVideoNode('r2', '镜2', 'queued-2')],
+  });
+  const reconTaskId = 'vwt_recon_1';
+  let reconciling = true;
+  let reconPolls = 0;
+  state.faultHandler = ({ prompt }) => prompt === 'recon-1'
+    ? { status: 409, body: { code: 'request_state_unknown', task_id: reconTaskId } }
+    : undefined;
+  state.pollHandler = (taskId) => {
+    if (taskId !== reconTaskId) return undefined;
+    reconPolls += 1;
+    return reconciling
+      ? { task_id: taskId, status: 'running', phase: 'needs_reconciliation' }
+      : { task_id: taskId, status: 'succeeded', actual_cost_usd: 0.24 };
+  };
+  const reconAttempts = () => state.videoAttempts.filter((a) => a.prompt === 'recon-1').length;
+
+  // One local video slot: shot 2 waits behind the unconfirmed shot 1.
+  const first = studio.executor.runNode(project.id, canvas.id, 'r1', { queueMaxConcurrency: 1 });
+  await t.waitFor(() => assert.equal(reconAttempts(), 1));
+  const second = studio.executor.runNode(project.id, canvas.id, 'r2', { queueMaxConcurrency: 1 });
+  await t.waitFor(() => {
+    assert.ok(studio.executor.listJobs(project.id).find((j) => j.nodeId === 'r2' && j.status === 'queued'));
+  });
+
+  await assert.rejects(first, (err: unknown) =>
+    err instanceof VideoPendingError && err.taskId === reconTaskId && err.timedOut === 'needs_reconciliation');
+  const secondResult = await second;
+  assert.equal(secondResult.node.data.status, 'completed', 'queued shot gets the released slot');
+  assert.ok(reconPolls >= 1 && reconPolls <= 4, `short confirmation only, got ${reconPolls} polls`);
+
+  let saved = await studio.store.getProject(project.id);
+  const order = saved.videoOrders?.find((o) => o.taskId === reconTaskId);
+  assert.ok(order, 'original task id is kept for recovery');
+  assert.equal(order.status, 'pending');
+  assert.equal(order.waitTimedOut, 'needs_reconciliation');
+  let nodeAfter = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find((n) => n.id === 'r1');
+  assert.notEqual(nodeAfter?.data.status, 'error', 'unconfirmed is not a failure');
+
+  const projectRes = await studio.app.request(`/api/projects/${project.id}`);
+  const clientOrder = ((await projectRes.json()) as { project: { videoOrders?: Array<Record<string, unknown>> } })
+    .project.videoOrders?.find((o) => o.taskId === reconTaskId);
+  assert.equal(clientOrder?.waitTimedOut, 'needs_reconciliation');
+  assert.equal(clientOrder?.taskUrl, undefined);
+
+  // Repeated recovery and re-running the shot only query the original task.
+  for (let i = 0; i < 2; i++) {
+    const res = await studio.app.request(`/api/projects/${project.id}/video-orders/${order.id}/recover`, { method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: 'pending', waitTimedOut: 'needs_reconciliation' });
+  }
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, 'r1'),
+    (err: unknown) => err instanceof VideoPendingError && err.timedOut === 'needs_reconciliation');
+  assert.equal(reconAttempts(), 1, 'no new video order while the result is unconfirmed');
+
+  // AMR later reconciles the task as succeeded: recovery fetches the original video.
+  reconciling = false;
+  const recovered = await studio.app.request(`/api/projects/${project.id}/video-orders/${order.id}/recover`, { method: 'POST' });
+  assert.equal(recovered.status, 200);
+  assert.equal(((await recovered.json()) as { status: string }).status, 'saved');
+  nodeAfter = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find((n) => n.id === 'r1');
+  assert.equal(nodeAfter?.data.status, 'completed');
+  assert.equal(nodeAfter?.data.outputAssets?.length, 1);
+  saved = await studio.store.getProject(project.id);
+  const done = saved.videoOrders?.find((o) => o.taskId === reconTaskId);
+  assert.equal(done?.status, 'saved');
+  assert.equal(reconAttempts(), 1, 'recovery never re-submits the generation');
+});
+
+test('OPEND-7565: callers without a recoverable order keep polling through needs_reconciliation', { timeout: 60_000 }, async (t) => {
+  const { studio, state } = await createQuotaFixture(t, { videoQuota: 4 });
+  let polls = 0;
+  state.pollHandler = (taskId) => ++polls <= 4
+    ? { task_id: taskId, status: 'running', phase: 'needs_reconciliation' }
+    : { task_id: taskId, status: 'succeeded', actual_cost_usd: 0.24 };
+  const result = await studio.providers.generateVideo({
+    requiredProviderId: 'opendesign-account', providerId: 'opendesign-account', model: 'opendesign:magi-2',
+    prompt: 'no-receipt', duration: 5, resolution: '720p', aspectRatio: '9:16',
+  });
+  assert.equal(result.outputs.length, 1);
+  assert.equal(polls, 5);
+  assert.equal(state.videoAttempts.filter((a) => a.prompt === 'no-receipt').length, 1);
+});
+
+test('OPEND-7565: a late pending write never rolls back a succeeded video order', async (t) => {
+  const { studio } = await createQuotaFixture(t, { videoQuota: 1 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Order rollback' });
+  const order = {
+    id: 'order-1', taskId: 'vwt_late', accountHash: 'acct', workspaceId: 'ws_team', canvasId: canvas.id, nodeId: 'v1',
+    status: 'pending', take: { id: 'take-1', createdAt: new Date().toISOString(), costUsd: 0.24 },
+  } as VideoOrder;
+  await studio.store.addProjectCost(project.id, 0, order);
+  await studio.store.addProjectCost(project.id, 0.24, { ...order, status: 'succeeded', actualCostUsd: 0.24 });
+  await studio.store.addProjectCost(project.id, 0, { ...order, waitTimedOut: 'needs_reconciliation' });
+  const saved = await studio.store.getProject(project.id);
+  assert.equal(saved.videoOrders?.[0].status, 'succeeded');
+  assert.equal(saved.totalCostUsd, 0.24);
+});
+
+test('OPEND-7565: a workflow keeps running its other shots while some submissions are unconfirmed', { timeout: 90_000 }, async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 6 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Unconfirmed workflow' });
+  const editor: CanvasNode = {
+    id: 'ed-after-1', type: 'editor', position: { x: 600, y: 0 },
+    data: { label: '成片', nodeType: 'editor', status: 'idle' },
+  };
+  const saved = await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [1, 2, 3, 4, 5, 6].map((i) => createVideoNode(`n${i}`, `镜${i}`, `wf-${i}`)).concat(editor),
+    edges: [{ id: 'e-n1-ed', source: 'n1', target: 'ed-after-1' }],
+  });
+  const unconfirmedPrompts = new Set(['wf-1', 'wf-3', 'wf-4', 'wf-5']);
+  const promptByTask = new Map<string, string>();
+  state.onVideoAccepted = (taskId, prompt) => { promptByTask.set(taskId, prompt); };
+  state.pollHandler = (taskId) => unconfirmedPrompts.has(promptByTask.get(taskId) ?? '')
+    ? { task_id: taskId, status: 'running', phase: 'needs_reconciliation' }
+    : undefined;
+  const hold = Promise.withResolvers<void>();
+  state.holdVideoCompletion = hold.promise;
+
+  const run = studio.executor.runWorkflow(project.id, canvas.id, {
+    all: true, concurrency: 4, stopOnError: false, expectedRevision: saved.revision,
+  });
+  await t.waitFor(() => {
+    assert.ok(studio.executor.listJobs(project.id).find((j) => j.nodeId === 'n6' && j.status === 'queued'));
+  }, { timeout: 30_000 });
+  state.holdVideoCompletion = undefined;
+  hold.resolve();
+
+  await assert.rejects(run, (err: unknown) => err instanceof VideoPendingError && err.timedOut === 'needs_reconciliation');
+  const after = await studio.store.getCanvas(project.id, canvas.id);
+  const status = (id: string) => after.nodes.find((n) => n.id === id)?.data.status;
+  assert.equal(status('n2'), 'completed');
+  assert.equal(status('n6'), 'completed', 'the queued shot gets a released slot and completes');
+  assert.notEqual(status('ed-after-1'), 'completed', 'downstream of an unconfirmed shot is skipped');
+  for (const prompt of ['wf-1', 'wf-2', 'wf-3', 'wf-4', 'wf-5', 'wf-6']) {
+    assert.equal(state.videoAttempts.filter((a) => a.prompt === prompt).length, 1, `${prompt} is ordered exactly once`);
+  }
+  const orders = (await studio.store.getProject(project.id)).videoOrders ?? [];
+  assert.equal(orders.filter((o) => o.waitTimedOut === 'needs_reconciliation' && o.status === 'pending').length, 4);
+});
+
+test('OPEND-7565: an adaptation run stops its queue before the unconfirmed shot releases the slot', { timeout: 60_000 }, async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 4 });
+  const { project, canvas } = await studio.store.createProject({
+    name: 'Unconfirmed adaptation', tags: ['adaptation'],
+  });
+  const saved = await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [createVideoNode('a1', '镜1', 'ad-1'), createVideoNode('a2', '镜2', 'ad-2'), createVideoNode('a3', '镜3', 'ad-3')],
+  });
+  state.pollHandler = (taskId) => ({ task_id: taskId, status: 'running', phase: 'needs_reconciliation' });
+  await assert.rejects(studio.executor.runWorkflow(project.id, canvas.id, {
+    all: true, concurrency: 1, stopOnError: false, expectedRevision: saved.revision,
+  }));
+  assert.deepEqual(state.videoAttempts.map((a) => a.prompt), ['ad-1'], 'no queued shot is submitted after the stop');
 });

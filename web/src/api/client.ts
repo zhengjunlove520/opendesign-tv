@@ -1,3 +1,6 @@
+import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
+import type { StitchOptions } from './stitch-options';
+import { BRAND } from '../../../shared/brand.ts';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
@@ -23,7 +26,6 @@ import type {
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
-  EditorTimelineState,
   ImportedBlockedNode,
   LocalAgentInfo,
   LocalH3DoctorReport,
@@ -48,7 +50,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import type { OpenTvHookId } from '@shared/tracking-config';
-import type { UiPreferenceSource } from '@shared/ui-preferences';
+import type { UiPreferenceWriteSource } from '@shared/ui-preferences';
 import type {
   AgentId,
   AgentModelsStatus,
@@ -58,13 +60,13 @@ import type {
 } from '@shared/agent-models';
 import {
   detectClientSurface,
-  getTrackingAttributionHeaders,
-  isBrowserDntEnabled,
+  getTrackingRequestHeaders,
+  shouldCollectNow,
+  shouldSuppressServerTracking,
 } from '../tracking/tracert';
-import {
-  recordClientDiagnosticError,
-  type ClientDiagnosticsPayload,
-} from '../diagnostics/clientDiagnostics';
+import { recordClientDiagnosticError, type ClientDiagnosticsPayload } from '../diagnostics/clientDiagnostics';
+
+declare const __OPENTV_MOUNTED__: boolean;
 
 export interface AgentTurnInput {
   singleReference?: string;
@@ -267,15 +269,15 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
-  const dnt = isBrowserDntEnabled();
-  const utmHeaders = dnt ? {} : getTrackingAttributionHeaders();
+  const suppressTracking = shouldSuppressServerTracking();
+  const trackingHeaders = suppressTracking ? {} : getTrackingRequestHeaders();
   const res = await apiFetch(path, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
-      ...(dnt ? { 'X-OpenTV-DNT': '1' } : {}),
-      ...utmHeaders,
+      ...(suppressTracking ? { 'X-OpenTV-DNT': '1' } : {}),
+      ...trackingHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -313,8 +315,8 @@ export function observeJobs(observer: typeof reportJob) {
   reportJob = observer;
 }
 
-function requestJob<T>(url: string, init?: RequestInit): Promise<T> {
-  return pollJob<T>(request, url, init, reportJob);
+function requestJob<T>(url: string, init?: RequestInit, onSubmitted?: (job: WorkflowJob) => void): Promise<T> {
+  return pollJob<T>(request, url, init, reportJob, undefined, onSubmitted);
 }
 
 function unwrap<T>(data: unknown, key: string): T {
@@ -340,6 +342,8 @@ async function readAccount(data: unknown, recheck = true): Promise<AccountStatus
   return { ...account, billing: { balanceUsd: balance.availableUsd, source: 'profile' } };
 }
 
+const draftScopeHeaders = { 'X-OpenTV-Draft-Scope': '1' };
+
 export const api = {
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health');
@@ -358,31 +362,25 @@ export const api = {
     aspectRatio?: AspectRatio;
     description?: string;
     rootDir?: string;
-    initialPrompt?: string;
-  }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
-    const data = await request<Record<string, unknown>>('/projects', {
-      method: 'POST',
-      body: JSON.stringify(input),
+    initialPrompt?: string; draftId?: string;
+  }, includeDraftScope = false): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }> {
+    const { draftId, ...projectInput } = input;
+    const data = await request<{ project?: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }>('/projects', {
+      method: 'POST', headers: includeDraftScope ? draftScopeHeaders : undefined,
+      body: JSON.stringify({ ...projectInput, draftId: draftId && shouldCollectNow() ? draftId : undefined }),
     });
-    const project = unwrap<ProjectMetadata>(data, 'project');
-    const canvas = 'canvas' in data ? (data.canvas as CanvasDocument) : undefined;
-    return { project, canvas };
+    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas, draftScope: data.draftScope };
   },
 
-  async getProject(projectId: string): Promise<{
-    project: ProjectMetadata;
-    canvases?: CanvasDocument[];
-    activeCanvas?: CanvasDocument;
-  }> {
-    const data = await request<Record<string, unknown>>(`/projects/${encodeURIComponent(projectId)}`);
-    if ('project' in data) {
-      return {
-        project: data.project as ProjectMetadata,
-        canvases: data.canvases as CanvasDocument[] | undefined,
-        activeCanvas: data.activeCanvas as CanvasDocument | undefined,
-      };
-    }
-    return { project: data as unknown as ProjectMetadata };
+  async getProject(projectId: string, includeDraftScope = false) {
+    const data = await request<{
+      project: ProjectMetadata;
+      canvases?: CanvasDocument[];
+      activeCanvas?: CanvasDocument;
+      draftScope?: string;
+    } | ProjectMetadata>(`/projects/${encodeURIComponent(projectId)}`,
+      includeDraftScope ? { headers: draftScopeHeaders, cache: 'no-store' } : undefined);
+    return 'project' in data ? data : { project: data };
   },
 
   async updateProject(
@@ -435,13 +433,14 @@ export const api = {
     projectId: string,
     signal?: AbortSignal,
     options?: ProjectExportOptions,
+    onSubmitted?: (job: WorkflowJob) => void,
   ): Promise<{ downloadUrl: string; filename: string }> {
     const init: RequestInit = { signal, method: 'POST', cache: 'no-store' };
     if (options) {
       init.headers = { 'Content-Type': 'application/json' };
       init.body = JSON.stringify(options);
     }
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, init);
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, init, onSubmitted);
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
@@ -626,25 +625,17 @@ export const api = {
   async stitchCanvas(
     projectId: string,
     canvasId: string,
-    opts?: {
-      nodeId?: string;
-      clipPaths?: string[];
-      audioPaths?: string[];
-      aspectRatio?: AspectRatio;
-      outputName?: string;
-      subtitles?: Array<{ startSec: number; endSec: number; text: string }>;
-      generateSrt?: boolean;
-      burnSubtitles?: boolean;
-      timeline?: EditorTimelineState;
-      keepClipAudio?: boolean;
-      resolution?: '720p' | '1080p';
-      fps?: number;
-    },
+    opts?: StitchOptions,
+    onSubmitted?: (job: WorkflowJob) => void,
   ): Promise<{ job?: WorkflowJob; asset?: AssetItem; canvas?: CanvasDocument }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
-    });
+    }, onSubmitted);
+  },
+
+  exportJobResult<T>(job: WorkflowJob) {
+    return request<{ result?: T }>(`/jobs/${encodeURIComponent(job.id)}?projectId=${encodeURIComponent(job.projectId)}`, { cache: 'no-store' });
   },
 
   async listJobs(projectId: string): Promise<WorkflowJob[]> {
@@ -652,7 +643,7 @@ export const api = {
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
-  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; canvas?: CanvasDocument }> {
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; waitTimedOut?: boolean | 'needs_reconciliation'; canvas?: CanvasDocument }> {
     return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
       method: 'POST', body: '{}',
     });
@@ -841,24 +832,22 @@ export const api = {
   },
 
   async listModelsWithWarnings(opts?: {
-    modality?: ModelModality;
-    providerId?: string;
-    q?: string;
-    refresh?: boolean;
+    modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean; manual?: true | string;
   }): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const params = new URLSearchParams();
     if (opts?.modality) params.set('modality', opts.modality);
     if (opts?.providerId) params.set('providerId', opts.providerId);
     if (opts?.q) params.set('q', opts.q);
     if (opts?.refresh) params.set('refresh', 'true');
-    const qs = params.toString();
-    const data = await request<unknown>(`/models${qs ? `?${qs}` : ''}`);
+    // The mounted product uses the shell's model catalog, without sidecar retry controls.
+    const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+    const manual = mounted ? undefined : opts?.manual;
+    if (typeof manual === 'string') params.set('retryProvider', manual);
+    const data = await request<{ warnings?: ModelCatalogWarning[] }>(`/models${params.size ? `?${params}` : ''}`, mounted ? undefined : {
+      headers: { 'X-OpenTV-Catalog-Retry': globalThis.document?.hidden ? 'background' : manual ? 'manual' : 'automatic' },
+    });
     const models = unwrap<ModelDescriptor[]>(data, 'models');
-    const rawWarnings =
-      data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)
-        ? ((data as { warnings: ModelCatalogWarning[] }).warnings)
-        : [];
-    return { models: Array.isArray(models) ? models : [], warnings: rawWarnings };
+    return { models: Array.isArray(models) ? models : [], warnings: Array.isArray(data?.warnings) ? data.warnings : [] };
   },
 
   async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
@@ -881,6 +870,10 @@ export const api = {
       body: JSON.stringify(attribution ?? {}),
     });
     return readAccount(data);
+  },
+
+  async cancelAccountLogin(loginId: string): Promise<void> {
+    await request('/account/login/cancel', { method: 'POST', body: JSON.stringify({ loginId }) });
   },
 
   async logoutAccount(): Promise<AccountStatus> {
@@ -945,9 +938,10 @@ export const api = {
     await request(`/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
   },
 
-  async inspectAgent(agentId: string): Promise<LocalAgentInfo> {
+  async inspectAgent(agentId: string, signal?: AbortSignal): Promise<LocalAgentInfo> {
     const data = await request<unknown>(`/agents/${encodeURIComponent(agentId)}/inspect`, {
       method: 'POST',
+      ...(signal ? { signal } : {}),
     });
     return unwrap<LocalAgentInfo>(data, 'agent');
   },
@@ -998,11 +992,11 @@ export const api = {
 
   async updateSettings(
     patch: Partial<UserSettingsConfig>,
-    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource },
+    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceWriteSource },
   ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(patch.telemetryEnabled === undefined ? patch : { ...patch, usageOnly: true }),
       ...(options?.keepalive ? { keepalive: true } : {}),
       ...(options?.uiPreferenceSource
         ? { headers: { 'X-OpenTV-Settings-Source': options.uiPreferenceSource } }
@@ -1030,7 +1024,7 @@ export const api = {
     }
     const disposition = res.headers.get('content-disposition') ?? '';
     const match = disposition.match(/filename="([^"]+)"/);
-    const filename = match?.[1] || 'opendesign-tv-diagnostics.zip';
+    const filename = match?.[1] || `${BRAND.slug}-diagnostics.zip`;
     return { blob: await res.blob(), filename };
   },
 
@@ -1056,17 +1050,7 @@ export const api = {
 
   async createAgentSession(
     projectId: string,
-    opts?: {
-      textOnlyTarget?: string;
-      returnSessionId?: string;
-      title?: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-      canvasId?: string;
-    },
+    opts?: Omit<CreateSessionInput, 'id'>,
     expectedAccountScope?: string,
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
@@ -1080,16 +1064,7 @@ export const api = {
   async updateAgentSession(
     projectId: string,
     sessionId: string,
-    patch: {
-      localDraft?: AgentSession['localDraft'] | null;
-      title?: string;
-      pinned?: boolean;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-    },
+    patch: UpdateAgentSessionPatch,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
@@ -1099,6 +1074,13 @@ export const api = {
       },
     );
     return unwrap<AgentSession>(data, 'session');
+  },
+
+  async markAgentSessionRead(projectId: string, sessionId: string, turnId: string) {
+    return request<{ ok: boolean }>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/read`,
+      { method: 'POST', body: JSON.stringify({ turnId }), keepalive: true },
+    );
   },
 
   async deleteAgentSession(projectId: string, sessionId: string): Promise<void> {
@@ -1317,10 +1299,8 @@ export const api = {
   },
 
   async connectLocalH3(input?: {
-    baseUrl?: string;
-    engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-    h3cBin?: string;
-    h3cModelDir?: string;
+    baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn';
+    h3cBin?: string; h3cModelDir?: string; roughMode?: 0 | 1 | 2 | 3;
   }): Promise<{ provider: ProviderConfig; report: LocalH3DoctorReport }> {
     return request<{ provider: ProviderConfig; report: LocalH3DoctorReport }>(
       '/local-h3/connect',
@@ -1336,10 +1316,8 @@ export const api = {
   },
 
   async startLocalH3(input?: {
-    modelFolder?: string;
-    mirror?: 'default' | 'cn';
-    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-    port?: number;
+    modelFolder?: string; mirror?: 'default' | 'cn';
+    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c' | 'h3-ncnn'; port?: number; roughMode?: 0 | 1 | 2 | 3;
   }): Promise<{
     started: boolean;
     alreadyRunning?: boolean;

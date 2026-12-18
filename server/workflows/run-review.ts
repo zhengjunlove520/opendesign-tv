@@ -1,6 +1,7 @@
+import { localizeTemplateInputs } from './template-inputs.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
+import { isWorkflowSource, collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata } from '../../shared/types.ts';
 import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview } from '../../shared/run-review.ts';
 import type { VideoSpec, WorkflowScope } from '../../shared/workflow-scope.ts';
@@ -27,6 +28,7 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
     const source = canvas.nodes.find(n => n.id === edge.source);
     return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];
   });
+  canvas = await localizeTemplateInputs(store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject);
   const files: string[] = [];
   for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds })) {
     try {
@@ -71,9 +73,11 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const canvas = await store.getCanvas(projectId, canvasId);
   if (!revision || revision !== canvas.revision) throw new CanvasRevisionConflictError(revision, canvas.revision ?? '');
   const targets = new Set('nodeIds' in scope ? scope.nodeIds : canvas.nodes.map(n => n.id));
-  const nodes = canvas.nodes.filter(n => targets.has(n.id));
-  if (!nodes.length || targets.size !== nodes.length) throw new NodeValidationError('Check the selected nodes again.');
-  const rows = nodes.map(node => reviewRow(canvas, node, models, targets));
+  const selected = canvas.nodes.filter(n => targets.has(n.id));
+  if (!selected.length || targets.size !== selected.length) throw new NodeValidationError('Check the selected nodes again.');
+  const nodes = selected.filter(n => !isWorkflowSource(canvas, n));
+  const scheduled = new Set(nodes.map(node => node.id));
+  const rows = nodes.map(node => reviewRow(canvas, node, models, scheduled));
   const verified = new Map<string, string>();
   for (const [i, node] of nodes.entries()) {
     const takes = node.data.takeHistory ?? [];

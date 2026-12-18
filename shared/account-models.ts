@@ -3,12 +3,14 @@ import {
   canonicalizeVideoMode,
   isModelAvailable,
   matchOpenDesignModel,
+  openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
+  speechVoicePatch,
 } from './model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
-import { normalizeAudioMode, normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
-import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
+import { isWorkflowSource, normalizeAudioMode, normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
 
 export const FALLBACK_IMAGE_MODEL_PRESET = 'openai/gpt-image-2.6-flare/text-to-image';
 export const FALLBACK_IMAGE_EDIT_MODEL_PRESET = 'google/nano-banana-3/edit';
@@ -135,11 +137,25 @@ export function missingAccountRequirement(
   return modality;
 }
 
+// Legacy templates use "in" even for multiple image sources. Explicit modes
+// and a dedicated end frame retain their authored semantics.
+export function templateReferenceCount(canvas: Pick<CanvasDocument, 'nodes' | 'edges'>, node: CanvasNode) {
+  if (node.type !== 'video' || node.data.mode || requiresSpecializedModel(node.data)) return 0;
+  const images = node.data.inputAssets?.filter(ref => ref.kind === 'image') ?? [];
+  const edges = canvas.edges.filter(edge => edge.target === node.id);
+  if (edges.some(edge => edge.targetHandle === 'last_frame') || images.some(ref => ref.role === 'end_frame')) return 0;
+  const incoming = new Set(edges.map(edge => edge.source));
+  const sources = canvas.nodes.filter(n => incoming.has(n.id) && (n.type === 'image' || n.type === 'stage3d'));
+  return sources.reduce((count, source) => count + (isWorkflowSource(canvas, source)
+    ? source.data.outputAssets!.filter(ref => ref.kind === 'image' && ref.relativePath?.trim()).length : 1), images.length);
+}
+
 /**
- * Resolves an automatic fallback patch when an image/video node carries a template or external
+ * Resolves an automatic fallback patch when a media node carries a template or external
  * model that is not supported by the current catalog:
  * - Image -> GPT Image 2.6 (`opendesign:gpt-image-2.6-flare` or `openai/gpt-image-2.6-flare/*`)
- * - Video -> HappyWan (`opendesign:happywan` or `alibaba/happywan/*`)
+ * - Video -> a model supporting the required reference count, otherwise HappyWan
+ * - Audio -> a matching speech, music or sound effects model
  *
  * Explicitly pinned `opendesign:*` models, explicit BYOK provider pins, local models, and
  * specialized modes (upscale / lipsync / video-extend) are left untouched.
@@ -151,21 +167,28 @@ export function resolveUnsupportedMediaFallback(
     models: readonly ModelDescriptor[];
     providers: readonly ProviderConfig[];
     signedIn: boolean;
+    referenceCount?: number;
     /** When true (template import), also rebind bare/unpinned unsupported presets when AtlasCloud has no key. */
     allowAtlasCloudProvider?: boolean;
   },
 ): Partial<CanvasNodeData> | undefined {
-  if (type !== 'image' && type !== 'video') return undefined;
+  if (type !== 'image' && type !== 'video' && type !== 'audio') return undefined;
   const requested = data.model?.trim() ?? '';
   if (!requested) return undefined;
   if (requested.startsWith('opendesign:')) return undefined;
   if (isNonAccountModelId(requested)) return undefined;
+  if (opts.providers.some(p => p.kind === 'openai-compatible' && requested.startsWith(`${p.id}/`))) return;
+  if (data.takeHistory?.some(take => take.providerId === 'atlascloud')) return;
   if (data.providerId) {
     if (!opts.allowAtlasCloudProvider || data.providerId !== 'atlascloud') return undefined;
   }
   if (requiresSpecializedModel(data)) return undefined;
 
-  const modality: 'image' | 'video' = type;
+  const modality = type;
+  const referenceCount = opts.referenceCount ?? 0;
+  const inferReferences = type === 'video' && !data.mode && referenceCount > 1;
+  const mode = inferReferences ? 'reference-to-video' : type === 'audio'
+    ? normalizeAudioMode(data.mode, data.audioTrackKind, requested) : data.mode;
   const resolved = resolveModelAlias(requested);
   const odEnabled =
     opts.signedIn && opts.providers.some((p) => p.kind === 'opendesign-account' && p.enabled);
@@ -190,18 +213,26 @@ export function resolveUnsupportedMediaFallback(
   });
   if (hasMatchingAvailableByok) return undefined;
 
-  if (odEnabled && !atlasHasKey) {
-    const odCandidates = accountCandidates(opts.models as ModelDescriptor[], modality, data);
+  if (odEnabled && (!atlasHasKey || type === 'audio')) {
+    const odCandidates = accountCandidates(opts.models as ModelDescriptor[], modality, data)
+      .filter(m => !inferReferences || (openDesignModelSupportsRequest(m, 'video', { mode }) &&
+        (m.capabilities?.maxInputImages ?? Infinity) >= referenceCount));
     if (odCandidates.length === 0) return undefined;
-    if (matchAccountPreset(requested, modality, odCandidates, data.mode)) return undefined;
-    const target = pickPreferredOpenDesignModel(modality, odCandidates, { mode: data.mode });
+    const match = matchAccountPreset(requested, modality, odCandidates, mode);
+    if (type !== 'audio' && !inferReferences && match) return undefined;
+    const target = match ?? pickPreferredOpenDesignModel(modality, odCandidates, { mode });
     if (!target) return undefined;
     const patch: Partial<CanvasNodeData> = { model: target.id, providerId: target.providerId };
+    if (type === 'audio') {
+      if (data.voiceId && data.speakerVoice && data.voiceId !== data.speakerVoice) return undefined;
+      return { ...patch, ...speechVoicePatch(data, { ...patch, mode }, target) };
+    }
+    if (inferReferences) patch.mode = mode;
     Object.assign(patch, reconcileNodeParamsForModel(modality, { ...data, ...patch }, target));
     return patch;
   }
 
-  if (findCuratedModel(resolved)) return undefined;
+  if (type === 'audio' || findCuratedModel(resolved)) return undefined;
   const inCatalog = opts.models.some(
     (m) =>
       m.modality === modality &&
@@ -223,7 +254,7 @@ export function resolveUnsupportedMediaFallback(
       fallbackId = FALLBACK_IMAGE_MODEL_PRESET;
     }
   } else {
-    const vidMode = data.mode ? normalizeVideoMode(data.mode) : undefined;
+    const vidMode = mode ? normalizeVideoMode(mode) : undefined;
     if (vidMode === 'video-to-video') {
       const liveHappywanV2V = opts.models.find(
         (m) =>
@@ -245,6 +276,7 @@ export function resolveUnsupportedMediaFallback(
     opts.models.find((m) => m.id === fallbackId) ?? findCuratedModel(fallbackId);
   if (!target) return undefined;
   const patch: Partial<CanvasNodeData> = { model: target.id };
+  if (inferReferences) patch.mode = mode;
   Object.assign(patch, reconcileNodeParamsForModel(modality, { ...data, ...patch }, target));
   return patch;
 }

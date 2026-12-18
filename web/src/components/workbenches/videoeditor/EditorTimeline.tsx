@@ -1,3 +1,5 @@
+import { usePlayheadPosition } from './playhead';
+import { useStore, type StoreApi } from 'zustand';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import RiAnchorLine from 'open-design-ui/icons/anchor-line';
@@ -62,12 +64,11 @@ export type EditorSelection =
 export interface EditorTimelineProps {
   timeline: EditorTimelineState;
   missingClipIds: ReadonlySet<string>;
-  playheadSec: number;
+  playhead: StoreApi<number>;
   selection: EditorSelection;
   canUndo: boolean;
   canRedo: boolean;
   isZh: boolean;
-  onPlayheadChange: (sec: number) => void;
   onSelect: (selection: EditorSelection) => void;
   onChangeTimeline: (next: EditorTimelineState, recordHistory?: boolean) => void;
   onCommitSnapshot: (snapshot: EditorTimelineState, latestTimeline?: EditorTimelineState) => void;
@@ -100,12 +101,11 @@ const TRANSITION_LABELS_ZH: Record<string, string> = {
 export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   timeline,
   missingClipIds,
-  playheadSec,
+  playhead,
   selection,
   canUndo,
   canRedo,
   isZh,
-  onPlayheadChange,
   onSelect,
   onChangeTimeline,
   onCommitSnapshot,
@@ -131,8 +131,6 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   timelineRef.current = timeline;
   const pxPerSecRef = useRef(pxPerSec);
   pxPerSecRef.current = pxPerSec;
-  const playheadSecRef = useRef(playheadSec);
-  playheadSecRef.current = playheadSec;
   const pendingAnchorRef = useRef<{ sec: number; viewportX: number } | null>(null);
   const didInitialFitRef = useRef(false);
 
@@ -205,7 +203,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
         viewportX = clampNum(anchorClientX - rect.left - HEADER_COL_PX, 0, laneViewportW);
       } else {
         const playheadViewportX =
-          playheadSecRef.current * prevPx + TIMELINE_PAD_LEFT - scroller.scrollLeft;
+          playhead.getState() * prevPx + TIMELINE_PAD_LEFT - scroller.scrollLeft;
         viewportX =
           playheadViewportX >= 0 && playheadViewportX <= laneViewportW
             ? playheadViewportX
@@ -219,7 +217,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
     }
     pxPerSecRef.current = clamped;
     setPxPerSec(clamped);
-  }, []);
+  }, [playhead]);
 
   const handleFitAll = useCallback(() => {
     const scroller = scrollContainerRef.current;
@@ -272,7 +270,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   // Keyboard zoom shortcuts: Cmd/Ctrl + =/+, Cmd/Ctrl + -, Cmd/Ctrl + 0
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.metaKey && !e.ctrlKey) return;
+      if (e.altKey || (!e.metaKey && !e.ctrlKey)) return;
       if (e.target instanceof HTMLElement) {
         const tag = e.target.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable) {
@@ -330,19 +328,13 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
     [selection, timeline.subtitles],
   );
 
-  const splittableClip = useMemo(
-    () =>
-      findSplittableClipAtTime(
-        timeline.clips,
-        playheadSec,
-        selectedClip?.id ?? null,
-      ),
-    [timeline.clips, playheadSec, selectedClip?.id],
+  const splittableClip = useStore(playhead, seconds =>
+    findSplittableClipAtTime(timeline.clips, seconds, selectedClip?.id),
   );
   const canSplit = Boolean(splittableClip);
 
   const collectSnapTargets = (excludeId?: string): number[] => {
-    const pts = new Set<number>([0, playheadSec]);
+    const pts = new Set<number>([0, playhead.getState()]);
     for (const c of timeline.clips) {
       if (c.id === excludeId) continue;
       pts.add(c.startSec);
@@ -376,7 +368,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   const handleSplitSelected = () => {
     if (!splittableClip) return;
     const prevIds = new Set(timeline.clips.map((c) => c.id));
-    const nextClips = splitClipAtTime(timeline.clips, splittableClip.id, playheadSec);
+    const nextClips = splitClipAtTime(timeline.clips, splittableClip.id, playhead.getState());
     if (nextClips !== timeline.clips) {
       onChangeTimeline({ ...timeline, clips: nextClips }, true);
       const rightClip = nextClips.find((c) => !prevIds.has(c.id));
@@ -442,7 +434,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
     const rect = trackLaneEl.getBoundingClientRect();
     const x = Math.max(0, clientX - rect.left - TIMELINE_PAD_LEFT);
     const sec = clampNum(x / pxPerSec, 0, Math.max(rulerDuration, (trackWidthPx - TIMELINE_PAD_LEFT) / pxPerSec));
-    onPlayheadChange(roundSec(sec));
+    playhead.setState(roundSec(sec));
   };
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -686,7 +678,8 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
     }
   }
 
-  const playheadLeftPx = Math.round(playheadSec * pxPerSec);
+  const headRef = usePlayheadPosition(playhead, pxPerSec, TIMELINE_PAD_LEFT);
+  const lineRef = usePlayheadPosition(playhead, pxPerSec, HEADER_COL_PX + TIMELINE_PAD_LEFT);
 
   const clipLabel = (clip: EditorTimelineClip) => missingClipIds.has(clip.id)
     ? `${isZh ? '缺少素材' : 'Missing media'} · ${clip.label} (${clip.assetPath})`
@@ -719,7 +712,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
         onPointerDown={(e) => startClipDrag(e, clip, 'move')}
         onDoubleClick={(e) => {
           e.stopPropagation();
-          onPlayheadChange(roundSec(clip.startSec));
+          playhead.setState(roundSec(clip.startSec));
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -951,7 +944,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               ))}
               <div
                 className="otv-ve-playhead-head"
-                style={{ left: TIMELINE_PAD_LEFT + playheadLeftPx }}
+                ref={headRef}
                 onPointerDown={(e) => {
                   if (e.button !== 0 || !rulerLaneRef.current) return;
                   e.stopPropagation();
@@ -1047,7 +1040,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                     onPointerDown={(e) => startClipDrag(e, clip, 'move')}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
-                      onPlayheadChange(roundSec(clip.startSec));
+                      playhead.setState(roundSec(clip.startSec));
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -1181,7 +1174,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                     onPointerDown={(e) => startSubtitleDrag(e, sub, 'move')}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
-                      onPlayheadChange(roundSec(sub.startSec));
+                      playhead.setState(roundSec(sub.startSec));
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -1306,7 +1299,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
           {/* Global Playhead Needle Line */}
           <div
             className="otv-ve-playhead-line"
-            style={{ left: HEADER_COL_PX + TIMELINE_PAD_LEFT + playheadLeftPx }}
+            ref={lineRef}
             aria-hidden="true"
           />
         </div>

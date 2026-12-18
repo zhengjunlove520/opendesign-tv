@@ -1,3 +1,4 @@
+import { BRAND, CURRENT_MAC_HELPER, LEGACY_MAC_HELPERS } from '../../shared/brand.ts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import assert from 'node:assert/strict';
@@ -11,10 +12,16 @@ import { join } from 'node:path';
 const home = await mkdtemp(join(tmpdir(), 'opentv-update-'));
 try {
   execFileSync('ditto', ['-x', '-k', process.argv[2], home]);
-  const fresh = join(home, 'OpenDesign TV.app');
-  const legacy = join(home, 'OpenTV.app');
-  for (const [app, helper] of [[fresh, 'OpenDesign TV Helper'], [legacy, 'OpenTV Helper']]) {
-    if (app === legacy) await rename(fresh, legacy);
+  const current = BRAND.internal.macBundleBaseName + '.app';
+  let app = join(home, current);
+  for (const bundle of new Set([current, ...BRAND.legacy.macBundleNames])) {
+    const helper = bundle === current ? CURRENT_MAC_HELPER : bundle.slice(0, -4) + ' Helper';
+    if (bundle !== current) {
+      assert.ok(LEGACY_MAC_HELPERS.includes(helper), 'Missing legacy Helper for ' + bundle);
+      const destination = join(home, bundle);
+      await rename(app, destination);
+      app = destination;
+    }
     execFileSync('codesign', ['--verify', '--deep', '--strict', app]);
     const contents = join(app, 'Contents');
     const client = new Client({ name: 'mac-update-smoke', version: '1' });

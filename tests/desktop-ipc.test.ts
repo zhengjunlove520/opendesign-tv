@@ -1,10 +1,11 @@
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
-import { desktopFault, desktopRequest } from '../server/desktop-diagnostics.ts';
+import { desktopFailure, desktopFault, desktopRequest } from '../server/desktop-diagnostics.ts';
 import { createServer } from '../server/index.ts';
 
 function mockParent(t: TestContext, send: (message: unknown, done: () => void) => void) {
@@ -78,4 +79,34 @@ test('desktop IPC requests the full diagnostics archive over a JSON loopback POS
     assert.ok(zip.file(name + '.json'), name);
   }
   assert.equal(JSON.parse(await zip.file('client.json')!.async('string')).locale, 'zh-CN');
+});
+
+test('authenticated desktop diagnostics bypass the environment proxy', async t => {
+  const { createServer } = await import('node:http');
+  let authorized = false;
+  const server = createServer((req, res) => {
+    authorized = req.headers['x-opentv-token'] === 'fixture' && req.url === '/api/diagnostics/export';
+    res.end('fixture');
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const proxy = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected global fetch'); });
+  await desktopRequest(address.port, { type: 'diagnostics', id: 'auth' }, 'fixture');
+  assert.equal(proxy.mock.callCount(), 0);
+  assert.equal(authorized, true);
+});
+
+test('only watchdog diagnostics forward a bounded stall measurement to the shell', t => {
+  const messages: unknown[] = [];
+  mockParent(t, (message, done) => { messages.push(message); done(); });
+  const event = { ts: new Date(12345).toISOString(), scope: 'server_error', errorCategory: 'timeout', durationMs: 2501, route: '/private' } as const;
+  desktopFailure({ ...event, code: 'event_loop_stall' });
+  desktopFailure({ ...event, code: 'private' });
+  assert.deepEqual(JSON.parse(JSON.stringify(messages)), [
+    { type: 'diagnostic', scope: 'server_error', category: 'timeout', stallMs: 2501, stallSince: 12345 },
+    { type: 'diagnostic', scope: 'server_error', category: 'timeout' },
+  ]);
 });

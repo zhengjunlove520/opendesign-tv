@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -334,7 +335,7 @@ function sanitizeClientSnapshot(raw: unknown): ClientDiagnosticsSnapshot | undef
 export function diagnosticsDownloadFilename(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
-  return `opendesign-tv-diagnostics-${stamp}.zip`;
+  return `${BRAND.slug}-diagnostics-${stamp}.zip`;
 }
 
 // The desktop sidecar receives app.getVersion() from Electron. Keep the
@@ -393,7 +394,7 @@ export async function createDiagnosticsZip(
   add('health.json', {
     ok: true,
     // Exclude free-form build labels from shareable diagnostics.
-    version: /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version) ? version : 'unknown',
+    version: /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-test\.\d{1,9})?$/.test(version) ? version : 'unknown',
     generatedAt: new Date().toISOString(),
     surface: env.OPENTV_DESKTOP_APP === '1' ? 'desktop' : 'standalone',
     apiEnv,
