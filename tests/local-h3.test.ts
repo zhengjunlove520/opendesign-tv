@@ -7,6 +7,7 @@ import { checkAuthenticode, freeVideo, verifyFreeVideo } from '../server/provide
 import { prepareWeights } from '../server/providers/h3-weights.ts';
 import { bundledH3, verifyBundledH3 } from '../server/providers/h3-runtime.ts';
 import { ProviderService } from '../server/providers/store.ts';
+import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 import manifest from '../scripts/local-h3/fl2va.json' with { type: 'json' };
 import { fingerprint, verifiedWeights } from '../scripts/local-h3/weights.mjs';
 import assert from 'node:assert/strict';
@@ -754,6 +755,90 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(detectLocalVideoEngine({ baseUrl: 'http://127.0.0.1:8188', notes: 'engine=comfyui' }), 'comfyui');
     assert.equal(detectLocalVideoEngine({ baseUrl: 'http://127.0.0.1:30000' }), 'sglang');
     assert.equal(detectLocalVideoEngine({ baseUrl: 'h3c:///models/h3' }), 'h3c');
+  });
+
+  it('discovers Z-Image Turbo on stock ComfyUI and runs its native text-to-image workflow', async () => {
+    const config = path.join(await makeTempDir('opentv-comfy-'), 'config.json');
+    let info: Record<string, unknown> = {
+      SaveImage: {}, VAEDecode: {}, CLIPTextEncode: {}, ConditioningZeroOut: {},
+      EmptySD3LatentImage: {}, ModelSamplingAuraFlow: {}, MiniMaxH3ReferenceToVideo: {},
+      KSampler: { input: { required: { sampler_name: [['res_multistep']], scheduler: [['simple']] } } },
+      UNETLoader: { input: { required: { unet_name: [['z_image_turbo_bf16.safetensors']] } } },
+      CLIPLoader: { input: { required: { clip_name: [['qwen_3_4b.safetensors']], type: [['lumina2']] } } },
+      VAELoader: { input: { required: { vae_name: [['ae.safetensors']] } } },
+    };
+    const sent: Array<Record<string, { class_type: string; inputs: Record<string, unknown> }>> = [];
+    const { baseUrl } = await startMockServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/object_info') res.end(JSON.stringify(info));
+      else if (req.url === '/prompt') {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+          sent.push(JSON.parse(body).prompt);
+          res.end(JSON.stringify({ prompt_id: 'local-test' }));
+        });
+      } else if (req.url === '/history/local-test') {
+        res.end(JSON.stringify({ 'local-test': { outputs: { '9': { images: [{ filename: 'result.png' }] } } } }));
+      } else if (req.url?.startsWith('/view?')) {
+        res.setHeader('Content-Type', 'image/png');
+        res.end(SYNTHETIC_PNG);
+      } else { res.writeHead(404); res.end(); }
+    });
+    const providerId = 'local-minimax-h3';
+    await writeFile(config, JSON.stringify({ providers: [{
+      id: providerId, name: 'Local', kind: 'local-video', baseUrl, enabled: true, notes: 'engine=freevideo',
+    }] }));
+    const service = new ProviderService(config);
+    const list = () => service.listModels({ providerId, modality: 'image', refresh: true });
+    const models = await list();
+    const h3 = models.find(m => m.id === 'local/minimax-h3-image');
+    assert.equal(h3?.available, false);
+    assert.match(h3?.disabledReason ?? '', /MiniMaxH3ImageGenerate/);
+    const model = 'local/z-image-turbo';
+    const z = models.find(m => m.id === model);
+    assert.deepEqual(z?.supportedModes, ['text-to-image']);
+    assert.equal(z?.priceUsd, 0);
+    assert.equal(z?.providerId, providerId);
+    const check = (id: string, pin = providerId) => evaluateCanvasNodeAvailability({
+      node: {
+        id: 'img', type: 'image', position: { x: 0, y: 0 },
+        data: { nodeType: 'image', label: 'Image', mode: 'text-to-image', status: 'idle', providerId: pin, model: id },
+      },
+      models, providers: [{ id: providerId, kind: 'local-video', name: 'Local', enabled: true, baseUrl }],
+      accountStatus: null, modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: true,
+    });
+    const unavailable = check(h3!.id);
+    assert.equal(unavailable.ready, false);
+    assert.equal(unavailable.suggestedModel?.id, model);
+    assert.equal(check(model).ready, true);
+    const mixed = check('autodl:minimax_h3_zm_u24', 'autodl');
+    assert.equal(mixed.ready, false);
+    assert.equal(mixed.suggestedModel?.id, model);
+    const req = { model, requiredProviderId: providerId, prompt: 'red kite', aspectRatio: '9:16', resolution: '1K', extraParams: { seed: 42 } };
+    await assert.rejects(service.generateImage({ ...req, model: h3!.id }), /MiniMaxH3ImageGenerate/);
+    await assert.rejects(service.generateImage({ ...req, referenceImages: [SYNTHETIC_PNG] }));
+    const result = await service.generateImage(req);
+    assert.equal(result.modelId, model);
+    assert.equal(result.providerId, providerId);
+    assert.deepEqual(result.outputs[0].buffer, SYNTHETIC_PNG);
+    const nodes = Object.values(sent[0]);
+    const inputs = (name: string) => nodes.find(n => n.class_type === name)!.inputs;
+    assert.equal(inputs('UNETLoader').unet_name, 'z_image_turbo_bf16.safetensors');
+    assert.equal(inputs('CLIPLoader').type, 'lumina2');
+    assert.equal(inputs('VAELoader').vae_name, 'ae.safetensors');
+    assert.equal(inputs('CLIPTextEncode').text, req.prompt);
+    assert.deepEqual(inputs('EmptySD3LatentImage'), { width: 720, height: 1280, batch_size: 1 });
+    assert.equal(inputs('KSampler').seed, 42);
+    assert.equal(inputs('KSampler').steps, 8);
+    assert.equal(inputs('KSampler').sampler_name, 'res_multistep');
+    assert.ok(nodes.every(n => !n.class_type.includes('MiniMax')));
+    info = { ...info, MiniMaxH3ImageGenerate: {}, VAELoader: { input: { required: { vae_name: [[]] } } } };
+    const refreshed = await list();
+    assert.notEqual(refreshed.find(m => m.id === h3!.id)?.available, false);
+    assert.ok(!refreshed.some(m => m.id === model));
+    await assert.rejects(service.generateImage(req), /Z-Image Turbo/);
+    assert.equal(sent.length, 1);
   });
 
   it('Completes ComfyUI/FreeVideo full round-trip (/system_stats + /upload/image + /prompt + /history + /view)', async () => {

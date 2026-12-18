@@ -146,7 +146,8 @@ test('take selection, entity extraction and stitching wait for the latest save a
     calls.push('take');
     return { canvas: { ...doc, updatedAt: '2', revision: 'r2' } };
   };
-  api.extractEntities = async () => {
+  api.extractEntities = async (_project: string, input: { sourceNodeId?: string }) => {
+    assert.equal(input.sourceNodeId, 'director');
     calls.push('entities');
     return { canvas: { ...doc, updatedAt: '3', revision: 'r3' }, entities: [] };
   };
@@ -158,7 +159,7 @@ test('take selection, entity extraction and stitching wait for the latest save a
   const state = useAppStore.getState();
   for (const [name, version, act] of [
     ['take', '2', () => state.selectNodeTake('node', 1)],
-    ['entities', '3', () => state.extractEntities({ text: 'test', createCharacterNodes: true })],
+    ['entities', '3', () => state.extractEntities({ text: 'test', sourceNodeId: 'director', createCharacterNodes: true })],
     ['stitch', '4', () => state.stitchCanvas({})],
   ] as const) {
     calls.length = 0;

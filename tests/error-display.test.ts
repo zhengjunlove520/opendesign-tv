@@ -128,6 +128,26 @@ describe('formatUserError', () => {
     );
   });
 
+  it('distinguishes a ComfyUI workflow rejection from a connection failure', () => {
+    const prefix = 'Local ComfyUI/FreeVideo /prompt failed (HTTP 400): ';
+    const missing = prefix + JSON.stringify({
+      error: {
+        type: 'missing_node_type', message: "Node 'MiniMaxH3ImageGenerate' not found.",
+        extra_info: { class_type: 'MiniMaxH3ImageGenerate' },
+      },
+    });
+    assert.equal(formatUserError(missing, 'zh-CN', { context: 'node' }),
+      'ComfyUI 缺少 MiniMaxH3ImageGenerate 节点，请切换图片模型或安装对应节点');
+    assert.match(formatUserError(missing, 'en-US'), /missing.*MiniMaxH3ImageGenerate/i);
+    assert.equal(formatUserError('模型当前不可用（ComfyUI 缺少 MiniMaxH3ImageGenerate 节点）', 'zh-CN'),
+      formatUserError(missing, 'zh-CN'));
+    const other = prefix + '{"error":{"type":"missing_node_type","extra_info":{"class_type":"Unknown /private/path"}}}';
+    assert.equal(formatUserError(other, 'zh-CN'), 'ComfyUI 缺少工作流所需的节点，请检查节点安装或切换模型');
+    const invalid = prefix + '{"error":{"type":"prompt_outputs_failed_validation","details":"private"}}';
+    assert.equal(formatUserError(invalid, 'zh-CN'), 'ComfyUI 工作流校验失败，请检查模型文件和节点参数');
+    assert.match(formatUserError(invalid, 'en-US'), /workflow validation/i);
+  });
+
   it('formats Tier 3 connector, BYOK, local tool, and external agent errors', () => {
     assert.equal(
       formatUserError('vela-cli binary not found (ENOENT)', 'zh-CN'),
