@@ -1,3 +1,5 @@
+import { AUTODL_MODEL } from '@shared/autodl';
+import { MAX_SHOT_SECONDS, promptDuration } from '@shared/shot-timing';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
@@ -116,7 +118,7 @@ import type {
   ModelModality,
   Stage3DState,
 } from '@shared/types';
-import { buildLocalCodingAgentModels } from '@shared/local-agent-models';
+import { buildLocalCodingAgentModels, CODEX_IMAGE_MODEL, codexImageDescriptor } from '@shared/local-agent-models';
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
@@ -879,7 +881,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const translations = useI18n();
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
-  const models = useAppStore((s) => s.models);
+  const catalogModels = useAppStore((s) => s.models);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
   const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
@@ -887,6 +889,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const localAgents = useAppStore((s) => s.localAgents);
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const discoveredLocalAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
+  // Opt-in only: keep Codex out of the global default/fallback model pool.
+  const models = useMemo(() => {
+    const image = node.type === 'image' && codexImageDescriptor(discoveredLocalAgents, locale === 'zh-CN');
+    return image ? [image, ...catalogModels] : catalogModels;
+  }, [catalogModels, discoveredLocalAgents, locale, node.type]);
   const localAgentTextModels = useMemo(
     () => buildLocalCodingAgentModels(discoveredLocalAgents),
     [discoveredLocalAgents],
@@ -996,7 +1003,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   useEffect(() => {
     if (openPopKind !== 'models') {
       setModelSearch('');
-    } else if (modelTab === 'text' && discoveredLocalAgents.length === 0) {
+    } else if ((modelTab === 'text' || modelTab === 'image') && discoveredLocalAgents.length === 0) {
       void useAppStore.getState().refreshAgents();
     }
   }, [openPopKind, modelTab, discoveredLocalAgents.length]);
@@ -1259,7 +1266,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         (m.description ?? '').toLowerCase().includes(q)
       );
     });
-    return [...list].sort((a, b) => {
+    const choices = list.map(m => {
+      if (m.modality === nodeModality || (m.providerKind !== 'autodl' && m.providerKind !== 'local-video')) return m;
+      return {
+        ...m, available: false,
+        disabledReason: isZh ? '模型类型与当前节点不匹配' : 'Incompatible with this node type',
+      };
+    });
+    return choices.sort((a, b) => {
       const availDiff = Number(!isModelAvailable(a)) - Number(!isModelAvailable(b));
       if (availDiff !== 0) return availDiff;
       if (accountStatus?.signedIn && !atlasHasApiKey) {
@@ -1269,7 +1283,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       }
       return 0;
     });
-  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, extendingVideo]);
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, extendingVideo, nodeModality, isZh]);
 
   const modeOptions = useMemo<Array<{ id: GenerationMode; label: string }>>(() => {
     if (node.type === 'video') {
@@ -1325,7 +1339,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       nodeType: node.type,
       nodeData: node.data,
       modeId,
-      models,
+      models: node.data.model === CODEX_IMAGE_MODEL ? models : catalogModels,
       providers,
       accountStatus,
       defaultModels: useAppStore.getState().userSettings.defaultModels,
@@ -1623,7 +1637,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     isArkVideoModel(videoProvider.id, videoProvider.baseUrl ?? '', currentModel?.id ?? modelId)
     ? resolveCanvasVideoMode(canvas, node)
     : undefined;
-  const selectedMode = arkMode ?? node.data.mode;
+  const selectedMode = node.type === 'video' && modelId === AUTODL_MODEL ? 'reference-to-video' : arkMode ?? node.data.mode;
   const displayedMode = modeOptions.find((mode) => mode.id === selectedMode) ?? modeOptions[0];
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
   const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
@@ -3232,6 +3246,37 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
         </div>
 
+        {node.type === 'image' && node.data.model === CODEX_IMAGE_MODEL && (
+          <div className="otv-muted">
+            {isZh
+              ? '通过本机 Codex 将提示词发送到 OpenAI 云端生图，使用账号额度。尺寸和比例以实际返回为准。'
+              : 'Codex sends the prompt to OpenAI for cloud generation using your account quota. Output dimensions may vary.'}
+          </div>
+        )}
+        {node.type === 'video' && node.data.model === AUTODL_MODEL && (
+          <details className="otv-autodl-refs nodrag nowheel">
+            <summary>{isZh ? 'AutoDL · 补充链接（可选）' : 'AutoDL · Additional links (optional)'}</summary>
+            <div>
+              {isZh
+                ? '可以直接上传、从资产库选择或连接上游素材。默认随任务直传 AutoDL，合计最多 50 MB。额外的 HTTPS 链接每行一个，会保存在画布中。'
+                : 'Upload files, select assets or connect nodes. Local media is sent directly to AutoDL by default (50 MB total). Optional HTTPS links are saved on the canvas, one per line.'}
+            </div>
+            {(['autoDLImageUrls', 'autoDLAudioUrls'] as const).map((field, i) => (
+              <label key={field}>
+                {i === 0 ? (isZh ? '参考图链接' : 'Image URLs') : (isZh ? '参考音频链接（可选）' : 'Audio URLs (optional)')}
+                <textarea
+                  rows={2}
+                  spellCheck={false}
+                  placeholder="https://…"
+                  value={node.data[field] ?? ''}
+                  onKeyDown={event => event.stopPropagation()}
+                  onChange={event => updateNode(node.id, { [field]: event.target.value })}
+                />
+              </label>
+            ))}
+          </details>
+        )}
+
         {/* Inline Mention Prompt Area inside the composer box */}
         <div
           className={cn('otv-dock-prompt-area otv-dock-prompt-stage', promptExpanded && 'is-expanded')}
@@ -3563,6 +3608,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           nextPatch.mode = normalizedModes[0];
                         }
                       } else if (node.type === 'video' && m.supportedModes?.length) {
+                        if (m.id === AUTODL_MODEL) {
+                          const seconds = promptDuration(node.data.prompt ?? '');
+                          if (seconds && seconds <= MAX_SHOT_SECONDS) nextPatch.durationSec = seconds;
+                        }
                         const normalizedModes = m.supportedModes.map((sm) => normalizeVideoMode(sm));
                         const currentVideoMode = node.data.mode ? normalizeVideoMode(node.data.mode) : undefined;
                         if (normalizedModes.length === 1 || !currentVideoMode || !normalizedModes.includes(currentVideoMode)) {

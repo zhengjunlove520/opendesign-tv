@@ -1,3 +1,4 @@
+import { AUTODL_MODEL } from './autodl.ts';
 import type { CanvasEdge, CanvasNode, NodeType } from './types.ts';
 import { inferModeFromModelId } from './model-capabilities.ts';
 import {
@@ -45,6 +46,7 @@ export function canNodesConnect(
 
 export function canvasPortMode(node: Pick<CanvasNode, 'type' | 'data'>) {
   const { mode, model } = node.data;
+  if (node.type === 'video' && model === AUTODL_MODEL) return 'autodl-reference';
   if (node.type === 'video' && (inferModeFromModelId('video', model) === 'lipsync' ||
     ['lipsync', 'lip-sync', 'lip_sync'].includes(mode?.trim().toLowerCase() ?? ''))) return 'lipsync';
   return mode;

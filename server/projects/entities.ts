@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { isLocalCodingAgentModel, LOCAL_CODING_AGENT_PROVIDER_ID } from '../../shared/local-agent-models.ts';
 import { resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   CanvasDocument,
@@ -20,6 +21,7 @@ export interface ExtractEntitiesOptions {
   onPersist?: () => void;
   text?: string;
   canvasId?: string;
+  sourceNodeId?: string;
   expectedRevision?: string;
   conversationKey?: string;
   createCharacterNodes?: boolean;
@@ -177,7 +179,26 @@ export async function extractProjectEntities(
       throw new CanvasRevisionConflictError(opts.expectedRevision, fresh.revision ?? '');
     }
   };
+  // The canvas UI flushes edits before extraction. Use the clicked node's saved
+  // text route, even if other directors on this canvas use different providers.
+  const source = opts.sourceNodeId !== undefined
+    ? canvas?.nodes.find(node => node.id === opts.sourceNodeId && (node.type === 'director' || node.type === 'script'))
+    : undefined;
+  if (opts.sourceNodeId !== undefined && !source) {
+    throw new Error('未找到提取角色的导演或剧本节点，请刷新画布后重试。');
+  }
+  const model = source ? source.data.model?.trim() || undefined : opts.model ? resolveModelAlias(opts.model) : undefined;
+  const providerId = source?.data.providerId?.trim() || undefined;
+  const localAgent = isLocalCodingAgentModel(model, providerId);
+  if (localAgent && (!model || (providerId && providerId !== LOCAL_CODING_AGENT_PROVIDER_ID))) {
+    throw new Error('本地文本模型与供应商不匹配，请重新选择节点的文本模型。');
+  }
+
   let sourceText = (opts.text ?? '').trim();
+  if (source && !sourceText) {
+    sourceText = source.data.outputText?.trim() || source.data.prompt?.trim() || '';
+    if (!sourceText) throw new Error('请先填写剧本或生成分镜。');
+  }
   if (!sourceText && canvas) {
     const parts: string[] = [];
     for (const node of canvas.nodes) {
@@ -205,7 +226,8 @@ export async function extractProjectEntities(
   const receipt = !hasLibrary && opts.createCharacterNodes && canvas
     ? path.join(project.rootDir, '.opentv', 'entity-extraction.json') : undefined;
   const fingerprint = (entities: StoryEntity[]) => createHash('sha256').update(JSON.stringify([
-    sourceText, opts.model, opts.conversationKey, canvas?.revision, entities,
+    sourceText, source ? model : opts.model, opts.conversationKey, canvas?.revision, entities,
+    ...(source ? [source.id, providerId] : []),
   ])).digest('hex');
   if (receipt && project.entities?.length) {
     const last = await readJsonFile<string>(receipt).catch(() => undefined);
@@ -218,12 +240,12 @@ export async function extractProjectEntities(
   let extracted: StoryEntity[] = [];
   let modelSucceeded = false;
   try {
-    const model = opts.model ? resolveModelAlias(opts.model) : undefined;
     opts.signal?.throwIfAborted();
     const llmRes = await providers.generateText({
       beforeDispatch: checkRevision,
       signal: opts.signal,
       model,
+      providerId,
       conversationKey: opts.conversationKey,
       prompt: `请从以下剧本/创意文本中提取所有核心角色（character）、关键场景（scene）与重要道具（prop），并为每个角色生成用于保持跨镜头一致性的英文视觉提示词（visualPrompt）及分配音色（voiceId 仅从 Zephyr, Puck, Kore, Fenrir 中选择且不同角色尽量错开）：
 
@@ -234,11 +256,17 @@ ${sourceText}
         '你是 OpenDesign TV 影视制片美术总监。只输出合法 JSON 对象，确保 character 的 visualPrompt 精准、可直接用于角色三视图和分镜生成。',
       responseFormatJson: true,
     });
-    extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
+    try {
+      extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
+    } catch (error) {
+      if (localAgent) throw new Error('本地文本模型返回的角色数据格式无效，请重试。');
+      throw error;
+    }
     modelSucceeded = extracted.length > 0;
+    if (localAgent && !modelSucceeded) throw new Error('本地文本模型未提取到角色、场景或道具，请检查剧本内容。');
   } catch (error) {
     opts.signal?.throwIfAborted();
-    if (error instanceof LinkError || error instanceof MissingProviderCredentialsError || error instanceof CanvasRevisionConflictError) throw error;
+    if (localAgent || error instanceof LinkError || error instanceof MissingProviderCredentialsError || error instanceof CanvasRevisionConflictError) throw error;
     extracted = deterministicFallbackEntities(sourceText);
   }
 
@@ -272,7 +300,9 @@ ${sourceText}
   const createdNodes: CanvasNode[] = [];
   if (opts.createCharacterNodes && canvas) {
     const characters = merged.filter((e) => e.kind === 'character');
-    const charImgBinding = await providers
+    // Local text extraction only prepares idle image nodes. Avoid querying the
+    // OpenDesign workspace and image catalog to pick a paid model for them.
+    const charImgBinding = localAgent ? undefined : await providers
       .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
       .catch(() => undefined);
     const newNodes: CanvasNode[] = [];

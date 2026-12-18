@@ -1,0 +1,93 @@
+.otv-novel {
+  width: min(760px, 94vw);
+  max-height: min(90dvh, 920px);
+  padding: 0;
+  margin: auto;
+  background: var(--otv-elevated);
+  color: var(--otv-text-1);
+  border: 1px solid var(--otv-border);
+  border-radius: var(--od-radius-lg);
+  font-size: var(--od-text-sm);
+  line-height: 1.6;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.otv-novel[open], .otv-novel-body, .otv-novel fieldset, .otv-novel label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-12);
+}
+
+.otv-novel[open] { gap: 0; }
+.otv-novel::backdrop { background: var(--otv-overlay); }
+.otv-novel h2 { margin: 0; font-size: var(--od-text-md); }
+.otv-novel small { color: var(--otv-text-3); font-size: var(--od-text-xs); }
+.otv-novel header, .otv-novel footer, .otv-novel-status, .otv-novel label.otv-novel-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+}
+
+.otv-novel header, .otv-novel footer, .otv-novel-body {
+  padding: var(--od-space-16) var(--od-space-20);
+}
+
+.otv-novel header { border-bottom: 1px solid var(--otv-border); }
+.otv-novel footer {
+  border-top: 1px solid var(--otv-border);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.otv-novel [role="status"] { margin-inline-end: auto; }
+.otv-novel-body { overflow-y: auto; overscroll-behavior: contain; }
+.otv-novel fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
+.otv-novel label { gap: var(--od-space-4); min-width: 0; }
+.otv-novel label.otv-novel-check { justify-content: flex-start; cursor: pointer; }
+.otv-novel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--od-space-12);
+}
+
+.otv-novel input:not([type="checkbox"]), .otv-novel textarea, .otv-novel select {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--otv-border);
+  border-radius: var(--od-radius-md);
+  background: var(--otv-bg);
+  padding: var(--od-space-6) var(--od-space-10);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.otv-novel :is(input, textarea, select):focus-visible { outline: 2px solid var(--otv-focus); }
+.otv-novel details, .otv-novel-episode {
+  padding: var(--od-space-12) var(--od-space-16);
+  border: 1px solid var(--otv-border);
+  border-radius: var(--od-radius-md);
+}
+
+.otv-novel summary { cursor: pointer; font-weight: 600; }
+.otv-novel p { margin: var(--od-space-6) 0; color: var(--otv-text-2); white-space: pre-wrap; }
+.otv-novel p[role="alert"] {
+  margin: var(--od-space-8) var(--od-space-20);
+  color: var(--otv-danger);
+  max-height: 15vh;
+  overflow: auto;
+}
+
+.otv-project-card:has(.otv-novel-manage) .otv-project-meta { padding-inline-end: 0; }
+.otv-project-actions:has(.otv-novel-manage) {
+  position: static;
+  justify-content: flex-end;
+  padding: 0 var(--od-space-12) var(--od-space-10);
+}
+@media (max-width: 560px) {
+  .otv-novel-grid { grid-template-columns: 1fr; }
+  .otv-novel-status { flex-wrap: wrap; }
+}

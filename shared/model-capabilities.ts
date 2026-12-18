@@ -1,3 +1,4 @@
+import { AUTODL_MODEL } from './autodl.ts';
 import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
@@ -715,6 +716,7 @@ export function inferModeFromModelId(modality: ModelModality, modelId?: string):
     if (lower.includes('upscaler') || lower.includes('upscale')) return 'upscale';
     if (lower.includes('video-extend') || lower.includes('extend')) return 'video-extend';
     if (lower.includes('first-last-frame') || lower.includes('first_last')) return 'first-last-frame';
+    if (lower === AUTODL_MODEL) return 'reference-to-video';
     if (lower.includes('reference-to-video') || lower.includes('ref2v')) return 'reference-to-video';
     if (lower.includes('text-to-video') || lower.includes('t2v')) return 'text-to-video';
     if (lower.includes('image-to-video') || lower.includes('i2v')) return 'image-to-video';
@@ -1035,7 +1037,7 @@ function hasCredentialedNonAtlasProvider(
     const matchesProvider = p.id ? p.id === model.providerId : p.kind === model.providerKind;
     if (!matchesProvider) return false;
     if (p.kind === 'local-video') return true;
-    if (p.kind === 'fal' || p.kind === 'wavespeed') {
+    if (p.kind === 'fal' || p.kind === 'wavespeed' || p.kind === 'autodl') {
       return Boolean(p.hasApiKey || p.apiKey?.trim());
     }
     if (p.kind === 'openai-compatible') {

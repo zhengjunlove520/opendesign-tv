@@ -953,7 +953,7 @@ export interface AppState {
   recoverVideoOrder: (orderId: string) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
-  extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
+  extractEntities: (opts: { text: string; sourceNodeId?: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
   updateCanvasConsistencyLock: (patch: Partial<ConsistencyLock>) => Promise<void>;
   stitchCanvas: (opts?: {
     nodeId?: string;
@@ -3543,6 +3543,7 @@ function createAppStore(
     try {
       const res = await api.extractEntities(activeProjectId, {
         text: opts.text,
+        sourceNodeId: opts.sourceNodeId,
         canvasId: activeCanvasId ?? undefined,
         createCharacterNodes: opts.createCharacterNodes,
       });

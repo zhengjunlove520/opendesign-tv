@@ -346,7 +346,7 @@ function canonicalizeValue(value: unknown): unknown {
 }
 
 export function computeCanvasRevision(
-  canvas: Pick<CanvasDocument, 'id' | 'projectId' | 'name' | 'nodes' | 'edges' | 'consistencyLock'>,
+  canvas: Pick<CanvasDocument, 'id' | 'projectId' | 'name' | 'nodes' | 'edges' | 'consistencyLock' | 'novel'>,
 ): string {
   const payload = canonicalizeValue({
     id: canvas.id,
@@ -355,6 +355,7 @@ export function computeCanvasRevision(
     nodes: canvas.nodes,
     edges: canvas.edges,
     consistencyLock: canvas.consistencyLock ?? null,
+    ...(canvas.novel && { novel: canvas.novel }),
   });
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
@@ -386,6 +387,13 @@ function attachCanvasRevision(doc: CanvasDocument): CanvasDocument {
     ...stored,
     revision: computeCanvasRevision(stored),
   };
+}
+
+// Ordinary canvas responses (including MCP) only need the graph and its full revision.
+function withoutManuscript(canvas: CanvasDocument): CanvasDocument {
+  if (!canvas.novel) return canvas;
+  const { novel, ...graph } = canvas;
+  return graph;
 }
 
 export interface AddNodeInput {
@@ -961,7 +969,7 @@ export class ProjectStore {
     await writeJsonAtomic(metaPath, project);
     await this.updateLinkedRecords(project.id, resolvedDir);
 
-    return { project, canvas: attachCanvasRevision(canvas) };
+    return { project, canvas: withoutManuscript(attachCanvasRevision(canvas)) };
   }
 
   // ==================== MULTI-CANVAS CRUD ====================
@@ -993,7 +1001,7 @@ export class ProjectStore {
     return canvases;
   }
 
-  async readCanvas(project: ProjectMetadata, canvasId?: string): Promise<CanvasDocument> {
+  async readCanvas(project: ProjectMetadata, canvasId?: string, options?: { includeNovel?: boolean }): Promise<CanvasDocument> {
     const targetId = canvasId ?? project.activeCanvasId ?? project.canvases[0]?.id;
     const ref = project.canvases.find((c) => c.id === targetId);
     if (!ref) {
@@ -1002,7 +1010,8 @@ export class ProjectStore {
     const absPath = path.join(project.rootDir, ref.file);
     const doc = await readProjectFile('canvas', absPath);
     doc.projectId = project.id;
-    return attachCanvasRevision(doc);
+    const canvas = attachCanvasRevision(doc);
+    return options?.includeNovel ? canvas : withoutManuscript(canvas);
   }
 
   async createCanvas(
@@ -1015,15 +1024,17 @@ export class ProjectStore {
       viewport?: CanvasViewport;
       activate?: boolean;
       agentSource?: { canvasId: string; revision: string };
+      novelSource?: { canvasId: string; revision: string };
       preserveLipsyncConflicts?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
-      if (input.agentSource) {
-        const source = await this.getCanvas(projectId, input.agentSource.canvasId);
-        if (source.revision !== input.agentSource.revision) {
-          throw new CanvasRevisionConflictError(input.agentSource.revision, source.revision ?? '');
+      const origin = input.agentSource ?? input.novelSource;
+      if (origin) {
+        const source = await this.getCanvas(projectId, origin.canvasId);
+        if (source.revision !== origin.revision) {
+          throw new CanvasRevisionConflictError(origin.revision, source.revision ?? '');
         }
       }
       const nextOrder =
@@ -1170,17 +1181,17 @@ export class ProjectStore {
       updatedAt: now,
     });
 
-    return updated;
+    return 'novel' in patch ? updated : withoutManuscript(updated);
   }
 
   async mutateCanvas<T>(
     projectId: string,
     canvasId: string | undefined,
     mutator: (canvas: CanvasDocument) => Promise<{
-      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>>;
+      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock' | 'novel'>>;
       meta: T;
     }> | {
-      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>>;
+      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock' | 'novel'>>;
       meta: T;
     },
     options?: CanvasWriteOptions,

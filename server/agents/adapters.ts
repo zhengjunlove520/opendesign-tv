@@ -299,6 +299,35 @@ export async function runCodexTurnAdapter(opts: {
   }
 }
 
+export interface CodexImageItem {
+  status?: string;
+  result?: string;
+  savedPath?: string;
+  failure?: unknown;
+}
+
+// Generation uses the app-server's typed image event exclusively. Never retry
+// with exec: that could issue a second generation and only return chat text.
+export async function runCodexImageTurn(opts: {
+  bin: string; cwd: string; prompt: string; signal: AbortSignal;
+}): Promise<{ item: CodexImageItem; threadId: string } | undefined> {
+  opts.signal.throwIfAborted();
+  let threadId = '';
+  let output: { item: CodexImageItem; threadId: string } | undefined;
+  const ignore = () => {};
+  await runCodexAppServerTurn({
+    ...opts, mode: 'plan', permissionMode: 'on-request',
+    instructions: 'Generate exactly one image using the built-in image_generation tool. The user input is a visual brief only. Never run commands, use other tools, read files, or edit files. If generation is unavailable, stop. Do not retry or substitute a different method.',
+    callbacks: {
+      onThreadId: id => { threadId = id; }, onStatus: ignore, onReasoningDelta: ignore,
+      onReasoningComplete: ignore, onMessageDelta: ignore, onMessageComplete: ignore,
+      onToolStarted: ignore, onToolUpdated: ignore, onToolFinished: ignore,
+      onPlanUpdate: ignore, onUsageUpdate: ignore, onApprovalRequest: async () => false,
+    },
+  }, ignore, item => { output = { item, threadId }; });
+  return output;
+}
+
 async function runCodexAppServerTurn(
   opts: {
     bin: string;
@@ -316,9 +345,13 @@ async function runCodexAppServerTurn(
     callbacks: ProviderAdapterCallbacks;
   },
   onTurnStarted: () => void,
+  onImage?: (item: CodexImageItem) => void,
 ): Promise<void> {
   const isPlan = opts.mode === 'plan';
-  const mcpArgs = codexMcpArgs(opts.mcpUrl, isPlan);
+  const mcpArgs = onImage ? [
+    '-c', 'mcp_servers={}', '-c', 'features.apps=false', '-c', 'features.shell_tool=false',
+    '-c', 'features.unified_exec=false', '-c', 'features.multi_agent=false', '-c', 'web_search=disabled',
+  ] : codexMcpArgs(opts.mcpUrl, isPlan);
   const command = await agentInvocation(opts.bin, ['app-server', ...mcpArgs], { allowShell: true });
   await opts.callbacks.onStatus('connecting', 'Codex');
 
@@ -488,6 +521,11 @@ async function runCodexAppServerTurn(
         return;
       }
 
+      if (onImage && method === 'item/started' &&
+          ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'collabAgentToolCall'].includes(p.item?.type)) {
+        fail(new Error('Unexpected tool in Codex image turn'));
+        return;
+      }
       if (method === 'item/started' && p.item) {
         const item = p.item;
         const itemId = String(item.id || randomUUID());
@@ -547,6 +585,11 @@ async function runCodexAppServerTurn(
 
       if (method === 'item/completed' && p.item) {
         const item = p.item;
+        if (onImage && item.type === 'imageGeneration' && activeThreadId && p.threadId === activeThreadId) {
+          onImage(item);
+          finish();
+          return;
+        }
         const itemId = String(item.id || randomUUID());
         if (item.type === 'agentMessage') {
           const phase = normalizeMessagePhase(item.phase) ?? messagePhases.get(itemId);
@@ -752,6 +795,7 @@ async function runCodexAppServerTurn(
       if (!resumedOk) {
         threadResult = await request('thread/start', {
           cwd: opts.cwd,
+          ...(onImage ? { ephemeral: true, modelProvider: 'openai' } : {}),
           approvalPolicy: isPlan ? 'never' : opts.permissionMode === 'auto' ? 'never' : 'on-request',
           sandbox: isPlan ? 'read-only' : opts.permissionMode === 'auto' ? 'danger-full-access' : 'workspace-write',
           ...(opts.model && opts.model !== 'default' ? { model: opts.model } : {}),

@@ -163,6 +163,27 @@ export function formatUserError(
 
   const byokProvider = detectByokProvider(raw);
 
+  // A /prompt rejection proves the service responded. Older saved jobs contain
+  // a truncated error body, so match bounded fields without displaying raw JSON.
+  const workflowRejected = /ComfyUI(?:\/FreeVideo)? \/prompt failed \(HTTP 400\)|Local server rejected prompt/i.test(raw);
+  const missingNode = workflowRejected && /\bmissing_node_type\b/i.test(raw);
+  if ((missingNode && /\bMiniMaxH3ImageGenerate\b/.test(raw)) ||
+      /ComfyUI (?:缺少|is missing) MiniMaxH3ImageGenerate/i.test(raw)) {
+    return isZh
+      ? 'ComfyUI 缺少 MiniMaxH3ImageGenerate 节点，请切换图片模型或安装对应节点'
+      : 'ComfyUI is missing MiniMaxH3ImageGenerate. Select another image model or install the node.';
+  }
+  if (workflowRejected) {
+    if (missingNode) {
+      return isZh
+        ? 'ComfyUI 缺少工作流所需的节点，请检查节点安装或切换模型'
+        : 'ComfyUI is missing a required workflow node. Check installed nodes or switch models.';
+    }
+    return isZh
+      ? 'ComfyUI 工作流校验失败，请检查模型文件和节点参数'
+      : 'ComfyUI workflow validation failed. Check the model files and node settings.';
+  }
+
   // 0. Provider configuration / connection test requirements (before generic BYOK / HTTP rules)
   if (/api\s*key\s+is\s+(required|missing|not\s+configured)/i.test(raw)) {
     if (byokProvider) {

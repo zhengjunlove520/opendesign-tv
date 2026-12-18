@@ -97,15 +97,19 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import {
+  CODEX_IMAGE_MODEL,
   LOCAL_CODING_AGENT_PROVIDER_ID,
   parseLocalCodingAgentId,
 } from '../../shared/local-agent-models.ts';
+import { generateCodexImage } from './codex-image.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
+import { Z_IMAGE_TURBO } from './comfy-image.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
   detectLocalVideoEngine,
   generateLocalImage,
   generateLocalVideo,
+  discoverLocalModels,
   listLocalVideoModels,
   testLocalVideoConnection,
 } from './local-video.ts';
@@ -134,6 +138,8 @@ import {
   type GetAccountStatusOptions,
   type StartLoginOptions,
 } from './opendesign.ts';
+import { AUTODL_MODEL, autoDLModel } from '../../shared/autodl.ts';
+import { AUTODL_ENDPOINT, autoDLEndpoint, generateAutoDLVideo, normalizeAutoDL } from './autodl.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 
 export interface CustomAgentConfig {
@@ -212,6 +218,7 @@ export interface VideoGenerationRequest {
   mode?: string;
   nodeMode?: string;
   providerId?: string;
+  referenceAudios?: Array<string | Buffer>;
   prompt: string;
   image?: string | Buffer;
   lastImage?: string | Buffer;
@@ -323,7 +330,7 @@ const MODALITY_ZH: Record<ModelModality, string> = {
 };
 
 export function providerNeedsApiKey(provider: ProviderConfig): boolean {
-  if (provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed') {
+  if (provider.kind === 'autodl' || provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed') {
     return !provider.apiKey?.trim();
   }
   if (provider.kind === 'openai-compatible' && requiresCompatibleKey(provider.id, provider.baseUrl)) {
@@ -636,6 +643,15 @@ function buildDefaultProviders(): ProviderConfig[] {
       updatedAt: now,
     },
     {
+      id: 'autodl',
+      kind: 'autodl',
+      name: 'AutoDL',
+      baseUrl: AUTODL_ENDPOINT,
+      apiKey: process.env.AUTODL_API_KEY?.trim() || undefined,
+      enabled: Boolean(process.env.AUTODL_API_KEY?.trim()),
+      updatedAt: now,
+    },
+    {
       id: 'wavespeed',
       kind: 'wavespeed',
       name: 'WaveSpeedAI',
@@ -751,6 +767,9 @@ const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
 // Known incompatibilities are preflight failures. Marking a request as dispatched
 // before these checks would leave the node waiting for a job that never existed.
 function checkProviderSupport(provider: ProviderConfig, modality: ModelModality, modelId = '') {
+  if (provider.kind === 'autodl' && (modality !== 'video' || modelId !== AUTODL_MODEL)) {
+    throw new MissingProviderCredentialsError('AutoDL only supports the configured MiniMax H3 video workflow.');
+  }
   const unsupported = provider.kind === 'local-video'
     ? modality === 'audio' || modality === 'text' || (modality === 'image' && detectLocalVideoEngine(provider) === 'h3c')
     : provider.kind === 'openai-compatible' && modality === 'video'
@@ -877,7 +896,7 @@ export class ProviderService {
       return lockedProvider(p);
     })));
     for (const provider of opened) {
-      if (provider && typeof provider.id === 'string') byId.set(provider.id, provider);
+      if (provider && typeof provider.id === 'string') byId.set(provider.id, normalizeAutoDL(provider));
     }
     for (const def of defaults) {
       const existing = byId.get(def.id);
@@ -905,7 +924,7 @@ export class ProviderService {
   async listProviderDiagnostics() {
     const providers = await this.loadInternalProviders();
     return providers.map(({ kind, enabled, apiKey, baseUrl }) => ({
-      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'autodl', 'local-video'].includes(kind)
         ? kind : 'unknown',
       enabled: enabled === true,
       hasApiKey: isConfigured(apiKey),
@@ -1112,7 +1131,7 @@ export class ProviderService {
       if (hasEncryptedKey(stored) && !this.secrets) {
         throw new Error('Edit protected API keys in OpenTV Desktop or use a separate CLI configuration.');
       }
-      const prev = stored ? withDefaultKey(stored, fallback) : fallback;
+      const prev = stored ? withDefaultKey(normalizeAutoDL(stored), fallback) : fallback;
       if (input.createOnly && prev) {
         throw new Error('Cannot add a duplicate provider. Choose a different name. 供应商已存在，请换一个名称。');
       }
@@ -1135,7 +1154,9 @@ export class ProviderService {
                   ? 'local-video'
                   : 'openai-compatible');
 
-      const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
+      if (kind === 'autodl' && id !== 'autodl') throw new Error('Use the built-in AutoDL provider.');
+      const nextBaseUrl = kind === 'autodl' ? autoDLEndpoint(input.baseUrl ?? prev?.baseUrl)
+        : (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
       if ((prev?.apiKey?.trim() || hasEncryptedKey(stored)) && prev && input.apiKey === undefined &&
         (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
         throw new MissingProviderCredentialsError(
@@ -1362,6 +1383,12 @@ export class ProviderService {
       const apiKey = rawKey;
       if (providerNeedsApiKey({ ...provider, baseUrl, apiKey })) {
         return { ok: false, message: `${provider.name} API key is required.` };
+      }
+      if (provider.kind === 'autodl') {
+        autoDLEndpoint(baseUrl);
+        if (!apiKey || /[^\x21-\x7e]/.test(apiKey)) return { ok: false, message: '请使用 ComfyUI 原始令牌，无需 Bearer 前缀。' };
+        return { ok: true, models: [autoDLModel()], modelCount: 1,
+          message: 'AutoDL settings validated locally. Token and generation access untested.' };
       }
       let models: ModelDescriptor[];
       let catalogError: unknown;
@@ -1607,9 +1634,12 @@ export class ProviderService {
           const models = await list({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
           return models.map(model => ({ ...model, providerId: p.id }));
         }
+        if (p.kind === 'autodl') {
+          return annotateProviderModels(p, [autoDLModel()]);
+        }
         if (p.kind === 'local-video') {
           if (opts.modality === 'text' || opts.modality === 'audio') return [];
-          return listLocalVideoModels(p);
+          return opts.modality === 'video' ? listLocalVideoModels(p) : discoverLocalModels(p, opts.signal);
         }
         return [];
       }),
@@ -1695,6 +1725,16 @@ export class ProviderService {
         }
       }
     }
+    // A paid AutoDL request must never be selected as a fallback for a different model.
+    if (rawId.startsWith('autodl:') || providers.some(p => p.id === explicitProviderId && p.kind === 'autodl')) {
+      const provider = providers.find(p => p.kind === 'autodl' && p.id === 'autodl' && p.enabled);
+      if (!provider || (explicitProviderId && explicitProviderId !== provider.id) || providerNeedsApiKey(provider)) {
+        throw new MissingProviderCredentialsError('请选择并启用 AutoDL，填写 ComfyUI 分组令牌。');
+      }
+      checkProviderSupport(provider, fallbackModality, rawId);
+      autoDLEndpoint(provider.baseUrl);
+      return { provider, model: autoDLModel() };
+    }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
     let resolvedId = rawId ? resolveModelAlias(rawId) : defaultAtlasId;
 
@@ -1702,7 +1742,7 @@ export class ProviderService {
     const localOnly = resolvedId.startsWith('local/');
     // A confirmed billing choice is stronger than a stale provider hint on an old node.
     // Constrain discovery as well as dispatch, including explicit model prefix routes.
-    const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId)
+    const enabled = providers.filter(p => p.enabled && p.kind !== 'autodl' && (!requireProvider || p.id === explicitProviderId)
       && (!localOnly || p.kind === 'local-video'));
     if (localOnly && !enabled.length) {
       throw new MissingProviderCredentialsError('Local model requires an enabled local-video provider. No fallback is authorized.');
@@ -1879,6 +1919,10 @@ export class ProviderService {
         const provider = pickProvider(exact.providerId, exact.providerKind);
         if (provider && !providerNeedsApiKey(provider)) return { model: exact, provider };
       }
+    }
+
+    if (resolvedId === Z_IMAGE_TURBO) {
+      throw new ModelUnavailableError(resolvedId, '本机未检测到 Z-Image Turbo 工作流，请检查服务、模型文件和节点后刷新模型列表。');
     }
 
     // Session history must never follow a synthetic model or a provider default
@@ -2405,6 +2449,12 @@ export class ProviderService {
     let rawModel = input.model?.trim() || '';
     const rawProviderId = input.providerId?.trim() || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
+    if (rawModel === CODEX_IMAGE_MODEL) {
+      if (modality !== 'image' || (rawProviderId && rawProviderId !== LOCAL_CODING_AGENT_PROVIDER_ID)) {
+        throw new ModelUnavailableError(rawModel, 'Codex 生图只能用于图片节点，请检查模型和供应商。');
+      }
+      return { model: rawModel, providerId: LOCAL_CODING_AGENT_PROVIDER_ID };
+    }
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
       return { model: rawModel || undefined, providerId: 'atlascloud' };
     }
@@ -2523,6 +2573,9 @@ export class ProviderService {
         providerId: 'opendesign-account',
         ...(reconciledParams ? { reconciledParams } : {}),
       };
+    }
+    if (rawModel === AUTODL_MODEL && modality === 'video') {
+      return { model: rawModel, providerId: 'autodl', reconciledParams: reconcileForPicked(autoDLModel(), 'reference-to-video') };
     }
     if (rawModel.startsWith('local/')) {
       const localProviderId = enabled.find((p) => p.kind === 'local-video')?.id || 'local-minimax-h3';
@@ -2836,6 +2889,16 @@ export class ProviderService {
   }
 
   async generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult> {
+    if (req.model === CODEX_IMAGE_MODEL) {
+      const image = await generateCodexImage(req);
+      return {
+        modelId: CODEX_IMAGE_MODEL, providerId: LOCAL_CODING_AGENT_PROVIDER_ID, estimatedCostUsd: 0,
+        outputs: await saveOutputIfRequested([image], req.saveToPath),
+      };
+    }
+    if (req.providerId === LOCAL_CODING_AGENT_PROVIDER_ID || req.requiredProviderId === LOCAL_CODING_AGENT_PROVIDER_ID) {
+      throw new ModelUnavailableError(req.model ?? '', '请明确选择 Codex 生图模型。');
+    }
     const { model, provider } = await this.resolveModel(req.model, 'image', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
@@ -2985,6 +3048,8 @@ export class ProviderService {
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalImage({
+        seed: typeof req.extraParams?.seed === 'number' && Number.isSafeInteger(req.extraParams.seed) && req.extraParams.seed >= 0
+          ? req.extraParams.seed : undefined,
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
         apiKey: provider.apiKey,
         notes: provider.notes,
@@ -3043,6 +3108,16 @@ export class ProviderService {
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
+    if (provider.kind === 'autodl') {
+      for (const audio of req.referenceAudios ?? []) {
+        await validateProviderMediaInput(audio, 'audio', { signal: req.signal });
+      }
+      const result = await generateAutoDLVideo(req, provider);
+      return {
+        modelId: model.id, providerId: provider.id, predictionId: result.predictionId,
+        estimatedCostUsd: 0, outputs: await saveOutputIfRequested(result.outputs, req.saveToPath),
+      };
+    }
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
@@ -3483,6 +3558,19 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
+        if (rawModel === CODEX_IMAGE_MODEL) {
+          if (type !== 'image' || (data.providerId && data.providerId !== LOCAL_CODING_AGENT_PROVIDER_ID) ||
+              context.hasReferenceImages || context.consistencyImagePaths?.length ||
+              (modeLower && !['text-to-image', 'text_to_image', 't2i'].includes(modeLower))) {
+            throw new ModelUnavailableError(rawModel, 'Codex 生图仅支持文生图，请移除参考图或切换图片模型。');
+          }
+          continue;
+        }
+        if (rawModel === AUTODL_MODEL) {
+          const { model } = await service.resolveModel(rawModel, modality, data.providerId, signal, context);
+          if (videoChoices(data, model).length) throw new ModelUnavailableError(model.id, 'AutoDL H3 支持 1–15 秒、480p 或 768p。');
+          continue;
+        }
         if (type === 'audio' && canonicalizeAudioRequest(context.mode, context.audioTrackKind) === 'text-to-speech') {
           const { model } = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           const state = speechVoiceState(model, data);
@@ -3727,6 +3815,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       firstFramePath?: string;
       lastFramePath?: string;
       referenceImagePaths?: string[];
+      referenceAudioPaths?: string[];
       videoPath?: string;
       audioPath?: string;
       mode?: string;
@@ -3772,6 +3861,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         image: input.firstFramePath,
         lastImage: input.lastFramePath,
         referenceImages: input.referenceImagePaths,
+        referenceAudios: input.referenceAudioPaths,
         video: input.videoPath,
         audio: input.audioPath,
         duration: input.durationSec,

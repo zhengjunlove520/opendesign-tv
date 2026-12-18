@@ -1,3 +1,4 @@
+import { applyComfyImageCatalog, type ComfyObjectInfo, Z_IMAGE_TURBO, zImageWorkflow } from './comfy-image.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -212,6 +213,34 @@ export function listLocalVideoModels(provider: ProviderConfig): ModelDescriptor[
     });
   }
   return curated;
+}
+
+async function comfyObjectInfo(baseUrl: string, apiKey?: string, signal?: AbortSignal): Promise<ComfyObjectInfo | undefined> {
+  signal?.throwIfAborted();
+  try {
+    const res = await fetch(`${baseUrl}/object_info`, {
+      headers: buildAuthHeaders(apiKey, { Accept: 'application/json' }),
+      redirect: 'error', signal: withTimeout(signal, 3_000),
+    });
+    if (!res.ok) return;
+    const info = await res.json() as ComfyObjectInfo;
+    if (info && typeof info === 'object' && !Array.isArray(info)) return info;
+  } catch {
+    signal?.throwIfAborted();
+    // Some FreeVideo servers do not expose ComfyUI node metadata.
+  }
+}
+
+export async function discoverLocalModels(provider: ProviderConfig, signal?: AbortSignal) {
+  const models = listLocalVideoModels(provider);
+  const engine = detectLocalVideoEngine(provider);
+  if (engine !== 'comfyui' && engine !== 'freevideo') return models;
+  // Listing models runs at startup. Probe only explicitly configured loopback endpoints.
+  if (!provider.baseUrl || !URL.canParse(provider.baseUrl)) return models;
+  const url = new URL(provider.baseUrl);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol)) return models;
+  const info = await comfyObjectInfo(cleanHttpBaseUrl(provider.baseUrl), provider.apiKey, signal);
+  return info ? applyComfyImageCatalog(models, info) : models;
 }
 
 function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; modelDir: string } {
@@ -499,22 +528,7 @@ async function buildComfyVideoWorkflow(opts: {
   if (custom) return custom;
 
   // Probe /object_info softly to adapt to FreeVideo custom nodes if registered
-  let objectInfoKeys: string[] = [];
-  try {
-    const infoRes = await fetch(`${opts.baseUrl}/object_info`, {
-      method: 'GET',
-      headers: buildAuthHeaders(opts.apiKey, { Accept: 'application/json' }),
-      signal: withTimeout(opts.signal, 3_000),
-    });
-    if (infoRes.ok) {
-      const infoJson = (await infoRes.json().catch(() => null)) as Record<string, unknown> | null;
-      if (infoJson && typeof infoJson === 'object') {
-        objectInfoKeys = Object.keys(infoJson);
-      }
-    }
-  } catch {
-    /* fail soft and use default workflow graph */
-  }
+  const objectInfoKeys = Object.keys(await comfyObjectInfo(opts.baseUrl, opts.apiKey, opts.signal) ?? {});
 
   const freeVideoNode = objectInfoKeys.find((k) =>
     /^(FreeVideoMiniMaxH3|FreeVideoGenerate|MiniMaxH3Generate)$/i.test(k),
@@ -1215,6 +1229,15 @@ export async function generateLocalImage(
   // ComfyUI / FreeVideo image workflow
   const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
+
+  if (opts.model === Z_IMAGE_TURBO) {
+    if (opts.referenceImages?.length) throw new Error('Z-Image Turbo 本地工作流仅支持文生图。');
+    return runComfyPromptAndDownload({
+      baseUrl, apiKey: opts.apiKey, preferImages: true,
+      workflow: zImageWorkflow(opts.prompt, seed, opts.aspectRatio, opts.resolution),
+      signal: opts.signal, onProgress: opts.onProgress,
+    });
+  }
 
   let refName: string | undefined;
   if (opts.referenceImages?.[0]) {

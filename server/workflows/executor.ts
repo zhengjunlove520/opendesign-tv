@@ -1,3 +1,7 @@
+import { formatSlotLabel, parsePromptMentions } from '../../shared/prompt-mentions.ts';
+import { AUTODL_MODEL, autoDLModel, autoDLReferences } from '../../shared/autodl.ts';
+import { MAX_SHOT_SECONDS, splitStoryboardShots } from '../../shared/shot-timing.ts';
+import { checkAutoDLReferences } from '../providers/autodl.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
@@ -15,7 +19,7 @@ import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions }
 import { MissingProviderCredentialsError, VideoPendingError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
-import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
+import { canonicalizeVideoMode, reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
 import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
 import {
   computeEstimatedCostUsd,
@@ -207,6 +211,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     firstFramePath?: string;
     lastFramePath?: string;
     referenceImagePaths?: string[];
+    referenceAudioPaths?: string[];
     videoPath?: string;
     audioPath?: string;
     mode?: string;
@@ -472,6 +477,9 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
+const STORYBOARD_TIMING_RULES = `分镜数量由剧情和目标总时长决定。每镜 durationSec 为 2 至 ${MAX_SHOT_SECONDS} 秒的整数，建议 8–12 秒。用户指定了总时长时，各镜时长之和应等于目标，例如 60 秒可用 6 个 10 秒镜头。
+动作多时在自然衔接处增加分镜，保留剧情、动作和台词。每镜独立写起始画面 visualPrompt 和本镜动作 motionPrompt，保持角色外观和场景连续。每镜时间码从 0 秒开始，最后一个时间点等于本镜 durationSec，例如 0-4s: ... 4-9s: ... 对应 9 秒。不要在单镜提示词里写全片时间码或总时长。`;
+
 function parseShotsFromLlm(raw: string): {
   title?: string;
   shots: ScriptShot[];
@@ -510,7 +518,7 @@ function parseShotsFromLlm(raw: string): {
       : item.sfx_prompt
         ? String(item.sfx_prompt)
         : undefined,
-    durationSec: Math.max(2, Math.min(12, Number(item.durationSec ?? item.duration ?? 5) || 5)),
+    durationSec: Number(item.durationSec ?? item.duration) || 5,
   }));
 
   if (shots.length === 0) {
@@ -519,7 +527,7 @@ function parseShotsFromLlm(raw: string): {
 
   return {
     title: !Array.isArray(parsed) && parsed.title ? String(parsed.title) : undefined,
-    shots,
+    shots: splitStoryboardShots(shots),
   };
 }
 
@@ -1378,6 +1386,7 @@ export class WorkflowExecutor {
     directFirstFramePath?: string;
     directLastFramePath?: string;
     referenceImagePaths: string[];
+    pictureNumbers?: Map<string, number>;
     videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }>;
     visualClips: Array<{ path: string; durationSec?: number }>;
     audioTracks: Array<{
@@ -1787,6 +1796,25 @@ export class WorkflowExecutor {
       ? [...directImagePaths, ...consistency.refImagePaths]
       : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
 
+    const referenceImagePaths = [...mergedRefPaths];
+    // Canvas chips count all inputs in canvas order. H3 counts only images in request order.
+    let pictureNumbers: Map<string, number> | undefined;
+    if (node.type === 'video' && node.data.model === AUTODL_MODEL) {
+      pictureNumbers = new Map();
+      const sourceIds = new Set(incomingEntries.map(({ source }) => source.id));
+      const sources = canvas.nodes.filter(n => sourceIds.has(n.id));
+      for (const image of resolvedImages) {
+        const source = incomingEntries[image.orderIdx]?.source;
+        const slot = 1 + (source ? sources.indexOf(source) : sources.length + (node.data.inputAssets ?? []).indexOf(image.ref));
+        const number = referenceImagePaths.indexOf(image.path) + 1;
+        const aliases = [source?.data.label, source?.id, image.ref.name, image.ref.id, image.ref.relativePath,
+          formatSlotLabel('image', slot, true), formatSlotLabel('image', slot, false)];
+        for (const alias of aliases) {
+          const key = alias?.trim().toLowerCase();
+          if (key && !pictureNumbers.has(key)) pictureNumbers.set(key, number);
+        }
+      }
+    }
     return {
       promptParts: [...promptParts, ...consistency.promptSnippets],
       missingImageInput: missingImageInput || resolvedImages.length !== imageEntries.length ||
@@ -1795,7 +1823,8 @@ export class WorkflowExecutor {
       directImagePaths,
       directFirstFramePath: firstFrame?.path,
       directLastFramePath: lastFrame?.path,
-      referenceImagePaths: [...mergedRefPaths],
+      referenceImagePaths,
+      pictureNumbers,
       videoClipPaths,
       visualClips,
       audioTracks,
@@ -1884,6 +1913,7 @@ export class WorkflowExecutor {
       };
     }
     if (node.type === 'video') {
+      const autoDL = node.data.model === AUTODL_MODEL ? autoDLReferences(node.data) : undefined;
       const isTextToVideo = videoMode === 'text-to-video';
       const isLipsync = videoMode === 'lipsync';
       const isUpscale = videoMode === 'upscale';
@@ -1896,9 +1926,9 @@ export class WorkflowExecutor {
         hasLastFrame: Boolean(lastFramePath),
         hasReferenceImages:
           !(isTextToVideo || isLipsync || isUpscale || isExtend) &&
-          upstream.referenceImagePaths.length > 0,
+          (upstream.referenceImagePaths.length > 0 || Boolean(autoDL?.images.length)),
         hasVideoInput: usesVideoInput && upstream.videoClipPaths.length > 0,
-        hasAudioInput: isLipsync && upstream.audioTracks.length > 0,
+        hasAudioInput: autoDL ? upstream.audioTracks.length > 0 || autoDL.audios.length > 0 : isLipsync && upstream.audioTracks.length > 0,
       };
     }
     if (node.type === 'audio') {
@@ -1964,6 +1994,10 @@ export class WorkflowExecutor {
       }
       if (isUpscale || isExtend) {
         return items;
+      }
+      if (node.data.model === AUTODL_MODEL) {
+        for (const track of upstream.audioTracks) push('audio', track.path);
+        items.push(...upstream.missingAudios);
       }
       push('image', firstFramePath);
       push('image', lastFramePath);
@@ -2046,6 +2080,10 @@ export class WorkflowExecutor {
     });
     if (issue) {
       throw new NodeValidationError(issue.message, issue.code);
+    }
+    if (effectiveNode.type === 'video' && effectiveNode.data.model === AUTODL_MODEL) {
+      const refs = autoDLReferences(effectiveNode.data);
+      checkAutoDLReferences([...refs.images, ...refs.audios], false);
     }
     return { upstream, combinedPrompt, videoMode, firstFramePath, lastFramePath };
   }
@@ -2356,7 +2394,8 @@ export class WorkflowExecutor {
     const fingerprint = (node: CanvasNode) => createHash('sha256').update(JSON.stringify([
       node.data, Object.entries(options.overrides ?? {}).sort(([a], [b]) => a.localeCompare(b)),
       requiredProviderId, project.aspectRatio, combinedPrompt, inputs?.firstFramePath, inputs?.lastFramePath,
-      inputs?.upstream.referenceImagePaths, inputs?.upstream.videoClipPaths[0]?.path, inputs?.upstream.audioTracks[0]?.path,
+      inputs?.upstream.referenceImagePaths, inputs?.upstream.videoClipPaths[0]?.path,
+      node.data.model === AUTODL_MODEL ? inputs?.upstream.audioTracks.map(track => track.path) : inputs?.upstream.audioTracks[0]?.path,
     ])).digest('hex');
     const recoveredFingerprint = (node: CanvasNode) => {
       const { takeHistory, activeTakeIndex, ...draft } = node.data;
@@ -2579,7 +2618,7 @@ export class WorkflowExecutor {
             model,
             conversationKey: options.conversationKey,
             providerId: effectiveNode.data.providerId,
-            prompt: `请把以下故事或创意拆解为 3-5 个适合竖屏短剧/漫剧制作的分镜 JSON：\n\n${combinedPrompt}\n\n严格返回 JSON 格式：{"title":"剧名","shots":[{"index":1,"title":"镜头标题","scene":"中文场景描述","camera":"运镜","visualPrompt":"detailed English visual prompt for keyframe image generation","motionPrompt":"camera and subject motion prompt for I2V","dialogue":"中文台词","durationSec":5}]}`,
+            prompt: `请把以下故事或创意拆解为适合竖屏短剧/漫剧制作的分镜 JSON。${STORYBOARD_TIMING_RULES}\n\n${combinedPrompt}\n\n严格返回 JSON 格式：{"title":"剧名","shots":[{"index":1,"title":"镜头标题","scene":"中文场景描述","camera":"运镜","visualPrompt":"detailed English visual prompt for keyframe image generation","motionPrompt":"camera and subject motion prompt for I2V","dialogue":"中文台词","durationSec":5}]}`,
             systemPrompt:
               '你是专业短剧与漫剧分镜编剧。只输出合法 JSON，不要多余解释。',
             responseFormatJson: true,
@@ -2633,7 +2672,7 @@ export class WorkflowExecutor {
           model,
           conversationKey: options.conversationKey,
           providerId: effectiveNode.data.providerId,
-          prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
+          prompt: `请作为 AI 导演把以下剧情拆解为紧凑、连贯的分镜，并给出角色一致的英文视觉提示词与中文配音台词。${STORYBOARD_TIMING_RULES}\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
             '你是 OpenDesign TV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
           responseFormatJson: true,
@@ -2822,7 +2861,8 @@ export class WorkflowExecutor {
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         resolvedTakeAspectRatio = aspectRatio;
         resolvedTakeDurationSec = durationSec;
-        if (!atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
+        const autoDL = requestedModel === AUTODL_MODEL ? autoDLReferences(effectiveNode.data) : undefined;
+        if (!atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= autoDL ? '768p' : '720p';
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -2954,7 +2994,11 @@ export class WorkflowExecutor {
             },
             model: requestedModel,
             ...mediaRoute,
-            prompt: videoPrompt,
+            prompt: autoDL ? parsePromptMentions(videoPrompt, []).map(part => {
+              if (part.type === 'text') return part.text;
+              const number = upstream.pictureNumbers?.get(part.token.trim().toLowerCase());
+              return number ? `<Picture ${number}>` : part.raw;
+            }).join('') : videoPrompt,
             negativePrompt: effectiveNode.data.negativePrompt,
             aspectRatio,
             resolution: resolvedTakeResolution,
@@ -2965,7 +3009,8 @@ export class WorkflowExecutor {
             referenceImagePaths:
               isTextToVideo || isLipsync || isUpscale || isExtend
                 ? []
-                : upstream.referenceImagePaths,
+                : autoDL ? [...upstream.referenceImagePaths, ...autoDL.images] : upstream.referenceImagePaths,
+            ...(autoDL ? { referenceAudioPaths: [...upstream.audioTracks.map(track => track.path), ...autoDL.audios] } : {}),
             videoPath: usesVideoInput ? upstreamVideoPath : undefined,
             audioPath: isLipsync ? upstreamAudioPath : undefined,
             mode: validationContext.mode,
@@ -3640,8 +3685,18 @@ export class WorkflowExecutor {
         })
         .catch(() => undefined),
       Promise.all(
-        shots.map((shot) =>
-          this.providers
+        shots.map((shot) => {
+          if (directorNode.data.autoDLStoryboard) {
+            const model = autoDLModel();
+            return {
+              model: model.id,
+              providerId: model.providerId,
+              reconciledParams: reconcileNodeParamsForModel('video', {
+                mode: 'reference-to-video', aspectRatio, durationSec: shot.durationSec,
+              }, model),
+            };
+          }
+          return this.providers
             .resolveNodeModelBinding?.({
               nodeType: 'video',
               mode: 'image-to-video',
@@ -3649,8 +3704,8 @@ export class WorkflowExecutor {
               aspectRatio,
               durationSec: shot.durationSec || 5,
             })
-            .catch(() => undefined),
-        ),
+            .catch(() => undefined);
+        }),
       ),
     ]);
 
@@ -3736,7 +3791,7 @@ export class WorkflowExecutor {
           nodeType: 'video',
           status: 'idle',
           prompt: shot.motionPrompt || shot.visualPrompt,
-          mode: 'image-to-video',
+          mode: vidBinding?.model === AUTODL_MODEL ? 'reference-to-video' : 'image-to-video',
           ...(vidBinding?.model ? { model: vidBinding.model } : {}),
           ...(vidBinding?.providerId ? { providerId: vidBinding.providerId } : {}),
           durationSec: shot.durationSec || 5,
@@ -3749,6 +3804,7 @@ export class WorkflowExecutor {
         id: `edge-${imgId}-${vidId}`,
         source: imgId,
         target: vidId,
+        ...(vidBinding?.model === AUTODL_MODEL ? { sourceHandle: 'out_image', targetHandle: 'ref_image' } : {}),
       });
 
       videoNodeIds.push(vidId);

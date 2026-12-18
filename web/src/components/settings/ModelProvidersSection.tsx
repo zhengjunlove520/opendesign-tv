@@ -324,7 +324,9 @@ export function ModelProvidersSection() {
           });
       setFeedback({
         id, ok: response.ok, models: response.models, preview,
-        message: response.ok ? (action === 'sync' ? synced : connected) + count + hint : failureMessage,
+        message: response.ok && kind === 'autodl'
+          ? (isZh ? '工作流配置格式正确。未验证令牌和生成权限，未发起计费任务。' : response.message)
+          : response.ok ? (action === 'sync' ? synced : connected) + count + hint : failureMessage,
       });
     } catch (error) {
       if (requestId.current === current) {
@@ -448,7 +450,7 @@ export function ModelProvidersSection() {
   const emptyMessage = !visibleModels.length && emptyModels();
 
   const isBuiltinProvider = (id: string) =>
-    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
+    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'autodl', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
     <div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
@@ -790,6 +792,13 @@ export function ModelProvidersSection() {
                     </Button>
                   </div>
                   <div className="otv-sc-card-pad" style={{ borderTop: '1px solid var(--otv-border-subtle)' }}>
+                    {activeProvider.kind === 'autodl' && (
+                      <div className="otv-sc-row-desc">
+                        {isZh
+                          ? '填写 AutoDL.Art 的 ComfyUI 分组令牌，无需 Bearer 前缀。启用后，在视频节点选择「全能参考」和 MiniMax H3 · AutoDL。生成由 AutoDL 按量计费。'
+                          : 'Enter a ComfyUI group token from AutoDL.Art without a Bearer prefix. Enable this provider and choose Reference → MiniMax H3 · AutoDL. AutoDL bills generation separately.'}
+                      </div>
+                    )}
                     <div className="otv-sc-form-grid">
                       <label className="otv-sc-field">
                         <span className="otv-sc-field-label">
@@ -840,8 +849,9 @@ export function ModelProvidersSection() {
                       </label>
 
                       <label className="otv-sc-field">
-                        <span className="otv-sc-field-label">Base URL</span>
+                        <span className="otv-sc-field-label">{activeProvider.kind === 'autodl' ? (isZh ? '工作流地址' : 'Workflow URL') : 'Base URL'}</span>
                         <input
+                          readOnly={activeProvider.kind === 'autodl'}
                           className="otv-sc-input"
                           value={getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? ''}
                           disabled={savingId === activeProvider.id}

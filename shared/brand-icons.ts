@@ -126,6 +126,7 @@ const AGENT_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   'claude-desktop': 'claude-code',
   'claude-code': 'claude-code',
   'openai-codex': 'codex',
+  'codex-image': 'codex',
   codex: 'codex',
   dsh: 'deepseek',
   reasonix: 'deepseek',

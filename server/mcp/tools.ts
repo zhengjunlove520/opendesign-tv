@@ -75,6 +75,7 @@ import {
 import { TemplateStore } from '../projects/templates.ts';
 import { getSkillStore, SkillStore } from '../skills/store.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../providers/h3-install.ts';
+import { AUTODL_MODEL } from '../../shared/autodl.ts';
 import { runLocalH3Doctor } from '../providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
@@ -649,6 +650,13 @@ function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
     providerId: model.providerId,
     available,
     ...(unavailableReason ? { disabledReason: unavailableReason, unavailableReason } : {}),
+    ...(model.id === AUTODL_MODEL ? {
+      references: {
+        images: { min: 1, max: 9, port: 'ref_image', urlField: 'data.autoDLImageUrls' },
+        audio: { min: 0, max: 3, port: 'audio', urlField: 'data.autoDLAudioUrls' },
+        format: 'Connect project assets or attach inputAssets. Local JPG/PNG/WebP and MP3/WAV/FLAC are sent inline by default (50 MB total). Optional HTTPS URLs, one per line. AutoDL bills each submission.',
+      },
+    } : {}),
     supportedModes: model.supportedModes ?? [],
     supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
     supportsReferenceImages: Boolean(model.supportsReferenceImages),

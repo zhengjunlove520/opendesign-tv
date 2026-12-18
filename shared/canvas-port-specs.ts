@@ -101,12 +101,16 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
         ];
       }
       if (
+        normalizedMode === 'autodl-reference' ||
         normalizedMode === 'reference-to-video' ||
         normalizedMode === 'reference_to_video' ||
         normalizedMode === 'ref2v'
       ) {
         return [
           { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
+          ...(normalizedMode === 'autodl-reference'
+            ? [{ id: 'audio', channel: 'audio' as const, labelZh: '参考音频', labelEn: 'Reference audio', multiple: true }]
+            : []),
           { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
         ];
       }

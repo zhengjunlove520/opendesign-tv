@@ -52,7 +52,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (!sourceText.trim() || extracting) return;
     setExtracting(true);
     try {
-      await extractEntities({ text: sourceText, createCharacterNodes: true });
+      await extractEntities({ text: sourceText, sourceNodeId: id, createCharacterNodes: true });
     } finally {
       setExtracting(false);
     }

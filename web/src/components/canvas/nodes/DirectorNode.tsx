@@ -10,6 +10,7 @@ import { NodeFrame } from './NodeFrame';
 export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
+  const autoDLReady = useAppStore((s) => s.providers.some((p) => p.kind === 'autodl' && p.enabled && p.hasApiKey));
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const project = useAppStore((s) => s.getActiveProject());
   const canvas = useAppStore((s) => s.getActiveCanvas());
@@ -70,7 +71,7 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (!sourceText || extracting) return;
     setExtracting(true);
     try {
-      await extractEntities({ text: sourceText, createCharacterNodes: true });
+      await extractEntities({ text: sourceText, sourceNodeId: id, createCharacterNodes: true });
     } finally {
       setExtracting(false);
     }
@@ -105,6 +106,17 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         />
         <span className="otv-muted">{isZh ? '自动搭建分镜工作流，保留已有分支' : 'Build shot workflow and keep existing branches'}</span>
       </label>
+
+      {nodeData.autoCreateWorkflow !== false && (autoDLReady || nodeData.autoDLStoryboard) && (
+        <label className="nodrag" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', fontSize: 'var(--od-text-xs)', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={nodeData.autoDLStoryboard === true}
+            onChange={(e) => updateNode(id, { autoDLStoryboard: e.target.checked })}
+          />
+          <span className="otv-muted">{isZh ? '新视频节点使用 AutoDL H3（每镜最多 15 秒）' : 'Use AutoDL H3 for new video nodes (max 15s per shot)'}</span>
+        </label>
+      )}
 
       {(upstreamText || upstreamRefImages.length > 0) && (
         <div className="otv-node-inputs-strip nodrag">

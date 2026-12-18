@@ -423,6 +423,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
   outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
+  autoDLImageUrls?: string;
+  autoDLAudioUrls?: string;
   batchCount?: number;
   imageBackground?: 'auto' | 'opaque' | 'transparent';
   imageScenarioId?: string;
@@ -460,6 +462,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
   errorMessage?: string;
   errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
   autoCreateWorkflow?: boolean;
+  /** Bind newly created director video nodes to the AutoDL H3 reference workflow. */
+  autoDLStoryboard?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
   stale?: boolean;
@@ -505,6 +509,8 @@ export interface CanvasViewport {
 }
 
 export interface CanvasDocument {
+  /** Source and resumable plan on the overview canvas of a novel project. */
+  novel?: import('./novel.ts').NovelBook;
   schemaVersion?: number;
   id: string;
   projectId: string;
@@ -635,6 +641,7 @@ export type ProviderKind =
   | 'openai-compatible'
   | 'fal'
   | 'wavespeed'
+  | 'autodl'
   | 'local-video'
   | 'local-agent';
 

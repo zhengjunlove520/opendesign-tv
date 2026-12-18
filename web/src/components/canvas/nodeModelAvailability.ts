@@ -4,6 +4,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
+import { AUTODL_MODEL } from '../../../../shared/autodl.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
   compatibleMediaFallback,
@@ -20,6 +21,8 @@ import {
   reconcileNodeParamsForModel,
 } from '../../../../shared/model-capabilities.ts';
 import {
+  CODEX_IMAGE_MODEL,
+  codexImageDescriptor,
   isLocalCodingAgentIdSupportedForNodeText,
   isLocalCodingAgentModel,
   parseLocalCodingAgentId,
@@ -291,6 +294,7 @@ function resolveProviderDisplayName(
   if (rawName) return rawName;
   if (providerId === 'atlascloud') return 'AtlasCloud';
   if (providerId === 'fal') return 'fal.ai';
+  if (providerId === 'autodl') return 'AutoDL';
   if (providerId === 'wavespeed') return 'WaveSpeedAI';
   if (providerId === 'openai') return 'OpenAI';
   if (providerId === 'openrouter') return 'OpenRouter';
@@ -303,7 +307,7 @@ function resolveProviderDisplayName(
 interface ExplicitByokTarget {
   providerId: string;
   provider?: ProviderConfig;
-  kind: 'atlascloud' | 'fal' | 'wavespeed' | 'ark' | 'openai-compatible' | 'unknown';
+  kind: 'atlascloud' | 'fal' | 'wavespeed' | 'autodl' | 'ark' | 'openai-compatible' | 'unknown';
   strictProvider: boolean;
 }
 
@@ -329,6 +333,10 @@ function resolveExplicitByokTarget(params: {
   if (/^fal:/i.test(effectiveModel)) {
     const provider = providers.find((p) => p.id === 'fal' || p.kind === 'fal');
     return { providerId: provider?.id ?? 'fal', provider, kind: 'fal', strictProvider: true };
+  }
+  if (/^autodl:/i.test(effectiveModel)) {
+    const provider = providers.find(p => p.id === 'autodl' && p.kind === 'autodl');
+    return { providerId: 'autodl', provider, kind: 'autodl', strictProvider: true };
   }
   if (/^wavespeed:/i.test(effectiveModel)) {
     const provider = providers.find((p) => p.id === 'wavespeed' || p.kind === 'wavespeed');
@@ -406,6 +414,7 @@ function formatExplicitByokReason(params: {
   const needsKey =
     target.kind === 'atlascloud' ||
     target.kind === 'fal' ||
+    target.kind === 'autodl' ||
     target.kind === 'wavespeed' ||
     target.kind === 'ark' ||
     requiresCompatibleKey(target.providerId, provider?.baseUrl ?? '');
@@ -499,7 +508,7 @@ export function resolveMappedOpenDesignModel(params: {
   if (
     isLocalVideoModelId(modelId) ||
     isLocalCodingAgentModel(modelId, node.data.providerId) ||
-    /^(?:fal:|wavespeed:)/i.test(modelId) ||
+    /^(?:fal:|wavespeed:|autodl:)/i.test(modelId) ||
     (node.data.providerId && !['atlascloud', 'opendesign-account'].includes(node.data.providerId)) ||
     (node.data.providerId === 'atlascloud' &&
       !modelId.startsWith('opendesign:') &&
@@ -572,6 +581,20 @@ export function evaluateNodeModelAvailability(
     return { ready: true, catalogState };
   }
 
+  // Older canvases can contain a video-only AutoDL pin on an image node.
+  // Offer a compatible local alternative without rewriting the saved selection.
+  const videoOnImage = node.type === 'image' && modelId === AUTODL_MODEL;
+  if (videoOnImage || (currentModel?.providerKind === 'local-video' && currentModel.available === false)) {
+    const suggestedModel = models.find(m =>
+      m.providerKind === 'local-video' && (videoOnImage || m.providerId === currentModel?.providerId) &&
+      m.modality === nodeModality && isModelAvailable(m) && byokModelMatchesNodeMode(m, node, nodeModality));
+    const reason = videoOnImage
+      ? (isZh ? 'AutoDL MiniMax H3 仅支持视频，请为图片节点选择文生图模型。'
+        : 'AutoDL MiniMax H3 supports video only. Choose an image model for this node.')
+      : (isZh ? currentModel?.disabledReason || '当前本地模型不可用，请检查工作流或切换模型。'
+        : 'The local model is unavailable. Check the workflow or switch models.');
+    return { ready: false, catalogState, kind: 'model_disabled', suggestedModel, reason };
+  }
   const channel = providers.find((item) => item.id === node.data.providerId);
   if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible' && isModelAvailable(currentModel)) {
     const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
@@ -639,6 +662,18 @@ export function evaluateNodeModelAvailability(
     return undefined;
   };
 
+  if (modelId === CODEX_IMAGE_MODEL) {
+    const image = codexImageDescriptor(localAgents ?? [], isZh);
+    if (node.type !== 'image' || normalizeImageMode(node.data.mode) !== 'text-to-image') {
+      return { ready: false, catalogState, kind: 'model_disabled',
+        reason: isZh ? 'Codex 生图仅支持文生图。' : 'Codex Image supports text-to-image only.' };
+    }
+    if (localAgents?.length && !image?.available) {
+      return { ready: false, catalogState, kind: 'model_disabled',
+        reason: image?.disabledReason || (isZh ? '请先安装并登录 Codex。' : 'Install and sign in to Codex.') };
+    }
+    return { ready: true, catalogState };
+  }
   const localAgentId = parseLocalCodingAgentId(modelId, node.data.providerId);
   if (localAgentId) {
     const matchedAgent = localAgents?.find(
@@ -835,7 +870,7 @@ export function evaluateNodeModelAvailability(
     currentModel &&
       currentModel.providerKind !== 'opendesign-account' &&
       currentModel.providerKind !== 'local-video' &&
-      (['atlascloud', 'fal', 'wavespeed'].includes(currentModel.providerKind) ||
+      (['atlascloud', 'fal', 'wavespeed', 'autodl'].includes(currentModel.providerKind) ||
         (currentModel.providerKind === 'openai-compatible' &&
           (!currentModelDisabledReason || /API key/i.test(currentModelDisabledReason)) &&
           (!isByokProviderConfigured(currentModelProvider) ||
@@ -865,7 +900,7 @@ export function evaluateNodeModelAvailability(
       if (fallbackProvider.kind === 'atlascloud') {
         return { providerId: fallbackProvider.id, provider: fallbackProvider, kind: 'atlascloud', strictProvider: false };
       }
-      if (fallbackProvider.kind === 'fal' || fallbackProvider.kind === 'wavespeed') {
+      if (fallbackProvider.kind === 'fal' || fallbackProvider.kind === 'wavespeed' || fallbackProvider.kind === 'autodl') {
         return { providerId: fallbackProvider.id, provider: fallbackProvider, kind: fallbackProvider.kind, strictProvider: true };
       }
       if (fallbackProvider.kind === 'openai-compatible') {

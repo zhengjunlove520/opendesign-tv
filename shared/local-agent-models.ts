@@ -56,6 +56,26 @@ export function isLocalCodingAgentModel(
   return Boolean(parseLocalCodingAgentId(modelId, providerId));
 }
 
+export const CODEX_IMAGE_MODEL = 'local-agent/codex-image';
+
+export function codexImageDescriptor(
+  agents: readonly LocalAgentInfo[], isZh = true,
+): ModelDescriptor | undefined {
+  const cli = agents.find(agent => agent.id === 'codex' && agent.installed && !agent.isCustom);
+  if (!cli) return;
+  const signedOut = cli.auth === 'missing';
+  return {
+    id: CODEX_IMAGE_MODEL, providerId: LOCAL_CODING_AGENT_PROVIDER_ID, providerKind: 'local-agent',
+    name: 'Codex Image', displayName: isZh ? 'Codex 生图' : 'Codex Image',
+    modality: 'image', categories: ['TEXT-TO-IMAGE'], supportedModes: ['text-to-image'],
+    capabilities: { resolutions: ['1K'], defaultResolution: '1K', aspectRatios: ['auto', '1:1', '9:16', '16:9', '3:4', '4:3'] },
+    costTier: 'standard', priceLabel: isZh ? 'Codex 额度' : 'Codex usage',
+    description: isZh ? '本机 Codex 调用 OpenAI 云端生图' : 'OpenAI cloud generation via the Codex CLI',
+    available: !signedOut,
+    ...(signedOut ? { disabledReason: isZh ? '请先登录本机 Codex' : 'Sign in to Codex first' } : {}),
+  };
+}
+
 export function localAgentToModelDescriptor(agent: LocalAgentInfo): ModelDescriptor {
   const modelId = buildLocalCodingAgentModelId(agent.id);
   const installed = Boolean(agent.installed);

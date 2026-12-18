@@ -125,6 +125,7 @@ import {
   type UserDataScope,
   clientProject,
 } from './projects/store.ts';
+import { novelAction, novelProgress, runNovelStep } from './projects/novel.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
@@ -926,11 +927,27 @@ export async function createServer(
     return c.json(result);
   });
 
+  api.get('/projects/:id/novel', async c => {
+    if (options.canAccessProject) return c.notFound();
+    return c.json({ book: await novelProgress(store, c.req.param('id')) }, 200, { 'Cache-Control': 'no-store' });
+  });
+
+  api.post('/projects/:id/novel', async c => {
+    if (options.canAccessProject) return c.notFound();
+    const projectId = c.req.param('id');
+    const body = novelAction.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: '请检查小说长度、改编要求和每集时长。' }, 400);
+    const message = { import: '正在建立章节索引', plan: '正在分析原著与规划分集', write: '正在生成剧本和分镜' }[body.data.action];
+    return jobs.run(c, { kind: 'director', projectId, message, cancellable: true },
+      ({ signal }) => runNovelStep(store, providers, projectId, body.data, signal));
+  });
+
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       text?: string;
       canvasId?: string;
+      sourceNodeId?: string;
       createCharacterNodes?: boolean;
       createMaterialPresets?: boolean;
       model?: string;
@@ -945,6 +962,7 @@ export async function createServer(
           onPersist: () => progress(85, '正在保存实体', false),
           text: body.text,
           canvasId: body.canvasId,
+          sourceNodeId: body.sourceNodeId,
           createCharacterNodes: body.createCharacterNodes,
           createMaterialPresets: body.createMaterialPresets,
           model: body.model,

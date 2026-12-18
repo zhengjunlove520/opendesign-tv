@@ -1,4 +1,5 @@
 import { searchDirs } from '../../toolchain.ts';
+import { findBundledCodex } from '../../agents/windows-codex.ts';
 import { buildExternalAgentEnv } from '../../agents/environment.ts';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -27,6 +28,7 @@ export async function probeCli(
   const env = buildExternalAgentEnv(ctx.env);
   const dirs = searchDirs(env, ctx.platform, ctx.home);
   env.PATH = dirs.filter(Boolean).join(p.delimiter);
+  let bundled: string | null = null;
   if (win) {
     delete env.Path;
     const extensions = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(ext => /^\.(com|exe|bat|cmd)$/i.test(ext));
@@ -37,11 +39,12 @@ export async function probeCli(
         break;
       }
     }
-    if (!found) return result;
+    if (!found && name === 'codex') bundled = await findBundledCodex();
+    if (!found && !bundled) return result;
   }
   try {
-    const command = win ? p.join(env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : name;
-    const args = win ? ['/d', '/c', name, '--version'] : ['--version'];
+    const command = bundled ?? (win ? p.join(env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : name);
+    const args = win && !bundled ? ['/d', '/c', name, '--version'] : ['--version'];
     const { stdout, stderr } = await run(command, args, {
       env, cwd: win ? p.dirname(command) : ctx.home, timeout: 5000, windowsHide: true, maxBuffer: 65536,
     });

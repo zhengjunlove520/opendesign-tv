@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { appendTextPath } from './text-url.ts';
+import { qwenSpeech } from './qwen-speech.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
@@ -121,7 +122,12 @@ const standardVoices = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx'
 const miniVoices = [...standardVoices, 'ballad', 'verse', 'marin', 'cedar'];
 const nonSpeech = /whisper|transcrib|transcription|recognition|(?:^|[-_/])(?:asr|stt|realtime)(?:[-_/]|$)|seed-audio|gpt-(?:4o-)?audio/i;
 
-function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor): Partial<ModelDescriptor> {
+function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor, baseUrl = ''): Partial<ModelDescriptor> {
+  const qwen = !ark && qwenSpeech(baseUrl, id);
+  if (qwen) return {
+    categories: ['TEXT-TO-SPEECH'], supportedModes: ['text-to-speech'],
+    capabilities: { ...custom?.capabilities, voices: qwen.voices, defaultVoice: qwen.defaultVoice },
+  };
   const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices
     : /^gpt-4o-mini-tts(?:-2025-12-15)?$/.test(id) ? miniVoices : undefined;
   const declared = custom?.categories.includes('TEXT-TO-SPEECH') || custom?.supportedModes?.includes('text-to-speech');
@@ -168,7 +174,7 @@ export async function listCompatibleModels(opts: {
       results.set(custom.id, {
         ...custom,
         ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
-        ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
+        ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom, baseUrl)),
         ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
           arkVideoFeatures(custom.id, custom)),
         providerId: opts.providerId,
@@ -202,7 +208,7 @@ export async function listCompatibleModels(opts: {
           modality,
           categories: video?.supportedModes.map((mode) => mode.toUpperCase()) ??
             [modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
-          ...(modality === 'audio' && speechFeatures(id, ark)),
+          ...(modality === 'audio' && speechFeatures(id, ark, undefined, baseUrl)),
           ...(ark && modality === 'image' && arkImageFeatures(id)),
           ...video,
           costTier: 'standard',
@@ -639,6 +645,28 @@ export async function generateCompatibleSpeech(opts: {
   const { model } = opts;
   if (isArkProvider(model.providerId, baseUrl) || model.available === false || !model.categories.includes('TEXT-TO-SPEECH')) {
     throw new Error(`Provider "${model.providerId}" does not support compatible TTS for "${model.id}".`);
+  }
+  const qwen = qwenSpeech(baseUrl, model.id);
+  if (qwen) {
+    const voice = opts.voice?.trim() || qwen.defaultVoice;
+    if (!qwen.voices.includes(voice)) throw new Error('Qwen TTS 音色不匹配，请重新选择该模型的音色。');
+    const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000);
+    const res = await fetch(qwen.endpoint, {
+      method: 'POST', redirect: 'error',
+      headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ model: model.id, input: { text: opts.input, voice } }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`千问语音合成失败（HTTP ${res.status}），请检查该渠道的权限和额度。`);
+    const data = await res.json() as { code?: string; output?: { audio?: { url?: string }; finish_reason?: string } };
+    if (data.code || data.output?.finish_reason && data.output.finish_reason !== 'stop') {
+      throw new Error('千问语音合成未完成，请检查模型权限、输入文本和音色。');
+    }
+    const output = data.output?.audio?.url;
+    if (typeof output !== 'string' || !/^https?:\/\//i.test(output)) throw new Error('千问语音合成未返回音频下载地址。');
+    const media = await downloadMediaOutput(output, { signal });
+    if (!media.buffer.length || !media.mimeType.startsWith('audio/')) throw new Error('千问语音结果不是有效的音频文件。');
+    return { buffer: media.buffer, mimeType: media.mimeType };
   }
   const voice = opts.voice?.trim();
   const format = opts.responseFormat?.trim() || 'mp3';

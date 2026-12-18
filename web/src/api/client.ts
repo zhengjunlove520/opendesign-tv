@@ -353,6 +353,7 @@ export const api = {
 
   async createProject(input: {
     name: string;
+    tags?: string[];
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
     description?: string;
@@ -684,9 +685,19 @@ export const api = {
     );
   },
 
+  async novelProgress(projectId: string) {
+    return request<{ book: import('@shared/novel').NovelSummary | null }>(`/projects/${encodeURIComponent(projectId)}/novel`);
+  },
+
+  async novelStep(projectId: string, input: import('@shared/novel').NovelAction) {
+    return requestJob<import('@shared/novel').NovelSummary>(`/projects/${encodeURIComponent(projectId)}/novel`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  },
+
   async extractEntities(
     projectId: string,
-    input: { text: string; canvasId?: string; createCharacterNodes?: boolean },
+    input: { text: string; canvasId?: string; sourceNodeId?: string; createCharacterNodes?: boolean },
   ): Promise<{ entities: StoryEntity[]; project?: ProjectMetadata; canvas?: CanvasDocument }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/extract-entities`, {
       method: 'POST',

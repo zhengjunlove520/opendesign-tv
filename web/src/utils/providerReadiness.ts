@@ -1,6 +1,6 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 import { isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
-import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
+import { CODEX_IMAGE_MODEL, isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
   'editor',
@@ -18,6 +18,7 @@ export function isOpenDesignAccountEnabled(
 
 export function isLocalOnlyNode(node: CanvasNode): boolean {
   if (LOCAL_ONLY_NODE_TYPES.has(node.type)) return true;
+  if (node.type === 'image' && node.data.model === CODEX_IMAGE_MODEL) return true;
   if (
     node.type === 'text' &&
     !node.data.model?.trim() &&
@@ -89,6 +90,7 @@ function providerCoversNodeType(
   models?: readonly ModelDescriptor[],
 ): boolean {
   if (!isRemoteByokReady(provider)) return false;
+  if (provider.kind === 'autodl') return nodeType === 'video' && node?.data.model?.startsWith('autodl:') === true;
   // OpenAI-compatible endpoints only support video generation for Ark Seedance endpoints (OPEND-7131 / OPEND-7156).
   if (nodeType === 'video' && provider.kind === 'openai-compatible') {
     return isArkCompatibleVideoReady(provider, node, models);
@@ -118,6 +120,7 @@ export function setupProvider(node: CanvasNode | undefined, providers: readonly 
   const providerId = node.data.providerId?.trim() || (model.includes('/') && isArkProvider(prefix, '') ? prefix : undefined);
   if (missingArkKey(providers, node.type, model, providerId)) return 'Volcengine Ark';
   if (model.startsWith('fal:')) return 'fal.ai';
+  if (model.startsWith('autodl:')) return 'AutoDL';
   if (model.startsWith('wavespeed:')) return 'WaveSpeed';
   if (node.type === 'video' && /^minimax\/h3/.test(model) && (!providerId || providerId === 'atlascloud')) return 'AtlasCloud';
 }
@@ -129,6 +132,9 @@ function isCoveredByRemoteProviderForNode(
   models?: readonly ModelDescriptor[],
 ): boolean {
   const signedIn = isOpenDesignAccountEnabled(accountStatus, providers);
+  if (setupProvider(node, providers) === 'AutoDL') {
+    return providers.some(provider => provider.id === 'autodl' && provider.kind === 'autodl' && isRemoteByokReady(provider));
+  }
   if (setupProvider(node, providers) === 'Volcengine Ark') {
     const { model, providerId } = node.data;
     const useAccount = signedIn && !providerId && !providers.some(provider => provider.kind === 'atlascloud' && isRemoteByokReady(provider));

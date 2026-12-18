@@ -1,4 +1,5 @@
 import { searchDirs } from '../toolchain.ts';
+import { findBundledCodex } from './windows-codex.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import { agentInvocation, type AgentInvocation } from './invocation.ts';
 export { agentInvocation, type AgentInvocation } from './invocation.ts';
@@ -550,6 +551,7 @@ export async function resolveCliBinary(bin: string, aliases: string[] = []): Pro
       }
     }
   }
+  if (process.platform === 'win32' && names.includes('codex')) return findBundledCodex();
   return null;
 }
 

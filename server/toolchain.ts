@@ -27,6 +27,7 @@ function toolchainLayout(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = pro
       p.join(env.SCOOP || p.join(home, 'scoop'), 'shims'),
       p.join(local, 'Microsoft', 'WinGet', 'Links'), p.join(local, 'pnpm'),
       p.join(local, 'Programs'), p.join(local, 'Programs', 'nodejs'),
+      p.join(local, 'Programs', 'OpenAI', 'Codex', 'bin'),
       p.join(env.ProgramFiles || 'C:\\Program Files', 'nodejs'),
       p.join(env.ProgramData || 'C:\\ProgramData', 'chocolatey', 'bin'),
       p.join(env.ProgramFiles || 'C:\\Program Files', 'ffmpeg', 'bin'), env.NVM_SYMLINK,

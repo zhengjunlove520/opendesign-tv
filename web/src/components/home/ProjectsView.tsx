@@ -18,6 +18,9 @@ import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { ProjectCover, useProjectCovers } from './CardCover';
+import { NOVEL_TAG } from '@shared/novel';
+import { isApiMounted } from '../../api/transport';
+import { NovelStudio } from './NovelStudio';
 
 export function ProjectsView() {
   const t = useI18n();
@@ -32,6 +35,7 @@ export function ProjectsView() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [query, setQuery] = useState('');
+  const [novel, setNovel] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
@@ -108,10 +112,15 @@ export function ProjectsView() {
           </div>
         </div>
       )}
+      {novel !== null && <NovelStudio projectId={novel} onClose={() => setNovel(null)} />}
       <div className="otv-page-header">
         <h1 className="otv-page-title">{t.home.allProjects}</h1>
 
         <div className="otv-project-header-actions">
+          {!isApiMounted() && <Button type="button" variant="secondary" size="sm" onClick={() => setNovel('')}>
+            <RiClapperboardLine size={14} aria-hidden="true" />
+            <span>{locale === 'zh-CN' ? '小说改编' : 'Adapt novel'}</span>
+          </Button>}
           <Button
             type="button"
             variant="secondary"
@@ -261,6 +270,11 @@ export function ProjectsView() {
                   </Link>
                 )}
                 <div className="otv-project-actions">
+                  {!isApiMounted() && p.tags?.includes(NOVEL_TAG) && (
+                    <Button type="button" className="otv-novel-manage" variant="secondary" size="sm" onClick={() => setNovel(p.id)}>
+                      <span>{locale === 'zh-CN' ? '分集管理' : 'Episodes'}</span>
+                    </Button>
+                  )}
                   <ProjectDownload projectId={p.id} projectLabel={label} />
                   <IconButton
                     type="button"

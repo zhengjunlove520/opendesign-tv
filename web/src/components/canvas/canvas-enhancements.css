@@ -1554,6 +1554,35 @@
   flex-direction: column;
 }
 
+.otv-autodl-refs {
+  margin: var(--od-space-4) var(--od-space-12);
+  color: var(--otv-text-2);
+  font-size: var(--od-text-sm);
+  line-height: 1.5;
+}
+
+.otv-autodl-refs summary {
+  cursor: pointer;
+}
+
+.otv-autodl-refs label,
+.otv-autodl-refs textarea {
+  display: block;
+  margin-top: var(--od-space-4);
+}
+
+.otv-autodl-refs textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: var(--od-space-4) var(--od-space-8);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--od-space-8);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
 .otv-dock-prompt-stage.is-expanded {
   flex: 1 1 auto;
   min-height: 0;

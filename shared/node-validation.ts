@@ -1,3 +1,5 @@
+import { AUTODL_MODEL, autoDLReferences } from './autodl.ts';
+import { MAX_SHOT_SECONDS, promptDuration } from './shot-timing.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
@@ -70,6 +72,9 @@ export type NodeValidationReasonCode =
   | 'video_flf_missing_frames'
   | 'video_flf_missing_first_frame'
   | 'video_flf_missing_last_frame'
+  | 'video_autodl_input'
+  | 'video_autodl_timing'
+  | 'video_autodl_duration'
   | 'video_ref_missing_image'
   | 'video_extend_missing_video'
   | 'video_upscale_missing_video'
@@ -180,6 +185,18 @@ const VALIDATION_MESSAGES: Record<
   video_flf_missing_last_frame: {
     zh: '首尾帧模式缺少尾帧图片，请提供首帧和尾帧两张图片。',
     en: 'First-last-frame mode is missing the last frame image. Provide both first and last frames.',
+  },
+  video_autodl_timing: {
+    zh: `AutoDL H3 每镜最多 ${MAX_SHOT_SECONDS} 秒。请按动作拆成多个分镜，每镜从 0 秒重新计时。`,
+    en: `AutoDL H3 allows up to ${MAX_SHOT_SECONDS}s per shot. Split the actions into shots and restart each timeline at 0s.`,
+  },
+  video_autodl_duration: {
+    zh: '提示词的时间轴超过了 AutoDL H3 节点时长。请调长视频时长或缩短时间轴。',
+    en: 'The prompt timeline exceeds the AutoDL H3 clip duration. Increase the duration or shorten the timeline.',
+  },
+  video_autodl_input: {
+    zh: 'AutoDL H3 需要提示词与 1–9 张参考图，可选 0–3 段参考音频，不支持视频输入。',
+    en: 'AutoDL H3 requires a prompt and 1–9 images. Add up to 3 audio clips. Video inputs are unsupported.',
   },
   video_ref_missing_image: {
     zh: '全能参考视频模式需要连接上游图片节点或上传参考图。',
@@ -546,6 +563,7 @@ export function normalizeVideoMode(
     modelLower.includes('ref2va');
 
   // Unambiguous specialized models enforce their required mode even if node.data.mode holds a stale default.
+  if (modelLower === AUTODL_MODEL) return 'reference-to-video';
   if (modelLower.includes('lipsync')) return 'lipsync';
   if (modelLower.includes('video-upscaler') || modelLower.includes('upscal')) {
     return 'upscale';
@@ -852,6 +870,18 @@ export function validateResolvedNodeInputs(
         return null;
       }
       if (videoMode === 'reference-to-video') {
+        if (node.data.model === AUTODL_MODEL) {
+          const seconds = promptDuration(trimmedPrompt) ?? 0;
+          const duration = node.data.durationSec ?? 5;
+          if (Math.max(seconds, duration) > MAX_SHOT_SECONDS) return makeIssue('video_autodl_timing', videoMode);
+          if (seconds > duration) return makeIssue('video_autodl_duration', videoMode);
+          const refs = autoDLReferences(node.data);
+          const images = input.directImageCount + refs.images.length;
+          if (!trimmedPrompt || images < 1 || images > 9 || input.directAudioCount + refs.audios.length > 3 || input.directVideoCount) {
+            return makeIssue('video_autodl_input', videoMode);
+          }
+          return null;
+        }
         if (input.directImageCount < 1) {
           return makeIssue('video_ref_missing_image', videoMode);
         }
@@ -1262,6 +1292,11 @@ export function collectConsumedNodeMediaRefs(
       const firstVideo = videoEntries[0];
       if (firstVideo && !firstVideo.planned) {
         push('video', firstVideo.key, firstVideo.label, firstVideo.sourceProjectId);
+      }
+    }
+    if (effectiveNode.data.model === AUTODL_MODEL) {
+      for (const clip of audioEntries) {
+        if (!clip.planned) push('audio', clip.key, clip.label, clip.sourceProjectId);
       }
     }
     if (videoMode === 'lipsync') {
